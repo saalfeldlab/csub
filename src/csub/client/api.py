@@ -246,9 +246,10 @@ class Client:
         for s in statuses:
             out = err = ""
             out_path = err_path = None
-            if s.cwd and s.array:
-                # An array has no single output: show the first failed element's, if any.
-                failed = s.array.get("failed") or []
+            if s.cwd and (s.array or s.nodes):
+                # An array has no single output: show the first failed element's, if any. A
+                # multi-node job: the first failed node's, or the head node's.
+                failed = (s.array or s.nodes or {}).get("failed") or ([1] if s.nodes else [])
                 if failed:
                     d = _logs.job_dir(s.cwd, s.job_id, failed[0])
                     out_path, err_path = str(d / "stdout"), str(d / "stderr")

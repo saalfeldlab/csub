@@ -513,3 +513,90 @@ def test_array_limits(broker, submit, int_policy_dict, policy_path):
     write_policy(policy_path, int_policy_dict)
     err = submit(["true"], array=2, expect_ok=False)["error"]
     assert err["code"] == "policy_violation" and "not permitted" in err["message"]
+
+
+# --- multi-node jobs ------------------------------------------------------------------------
+
+NODE_CMD = [
+    "sh",
+    "-c",
+    'echo "node $CSUB_NODE_INDEX of $CSUB_NODES head=$CSUB_HEAD_ADDR port=${CSUB_HEAD_PORT:+set} '
+    'gpus=$CUDA_VISIBLE_DEVICES sock=${CSUB_SOCKET:-none}"; [ "$CSUB_NODE_INDEX" != "${FAIL:-0}" ]',
+]
+
+
+def _sandbox_runs(fake_sandbox, jid):
+    lines = [json.loads(x) for x in fake_sandbox.log_path.read_text().splitlines()]
+    return [r for r in lines if r["env"]["LSB_JOBID"] == jid]
+
+
+def test_multi_node_job(broker, submit, fake_lsf, fake_sandbox, job_dir, tmp_home):
+    r = submit(NODE_CMD, name="ddp", nodes=2, queue="gpu_h200_parallel", walltime_min=30)
+    jid = r["job_id"]
+    assert r["nodes"] == 2
+    assert r["slots"] == 192 and r["gpus"] == 16 and r["queue"] == "gpu_h200_parallel"
+
+    e = broker.wait(jid)
+    assert e["state"] == "DONE" and e["exit_code"] == 0 and e["nodes"] == {"size": 2, "failed": []}
+    bdir = tmp_home / ".csub" / "jobs" / jid
+    for i in (1, 2):
+        # each node ran the command in its own sandbox, with the head's address and no broker
+        assert (job_dir(jid) / str(i) / "stdout").read_text() == (
+            f"node {i} of 2 head=127.0.0.1 port=set gpus=0,1,2,3,4,5,6,7 sock=none\n"
+        )
+        assert (bdir / str(i) / "exit_code").read_text() == "0\n"
+    assert (bdir / "exit_code").read_text() == "0\n" and (bdir / "worker.sh").exists()
+    assert json.loads((bdir / "meta.json").read_text())["nodes"] == 2
+    job = fake_lsf.jobs()[jid]
+    assert job["slots"] == 192 and job["gpus"] == 8 and job["extra"]["-R"] == ["span[ptile=96]"]
+
+    runs = _sandbox_runs(fake_sandbox, jid)
+    assert len(runs) == 2
+    for run in runs:
+        # InfiniBand queue: the node's own network with the InfiniBand devices
+        assert run["net"] == ["host-net", "ib"]
+        assert run["gpu"] and run["keep_id"] and run["allow"] == []
+
+
+def test_multi_node_worker_failure_and_ethernet_queue(broker, submit, fake_sandbox, job_dir):
+    r = submit(NODE_CMD, nodes=3, queue="gpu_l4_parallel", walltime_min=30, env={})
+    jid = r["job_id"]
+    assert r["slots"] == 192
+    assert broker.wait(jid)["state"] == "DONE"
+    assert [run["net"] for run in _sandbox_runs(fake_sandbox, jid)] == [["host-net"]] * 3
+
+    # one worker fails: the job fails with its code, and status says which node
+    cmd = ["sh", "-c", 'echo "node $CSUB_NODE_INDEX"; [ "$CSUB_NODE_INDEX" != 2 ] || exit 7']
+    jid = submit(cmd, nodes=3, queue="gpu_l4_parallel", walltime_min=30)["job_id"]
+    e = broker.wait(jid)
+    assert e["state"] == "EXIT" and e["exit_code"] == 7
+    assert e["nodes"] == {"size": 3, "failed": [2]}
+    assert (job_dir(jid) / "2" / "stdout").read_text() == "node 2\n"
+
+    # the other workers are stopped when one fails; the job does not wait for them
+    cmd = ["sh", "-c", '[ "$CSUB_NODE_INDEX" != 2 ] || exit 7; sleep 40']
+    jid = submit(cmd, nodes=3, queue="gpu_l4_parallel", walltime_min=30)["job_id"]
+    t0 = time.monotonic()
+    e = broker.wait(jid)
+    assert time.monotonic() - t0 < 30
+    assert e["state"] == "EXIT" and e["exit_code"] == 7
+    assert e["nodes"] == {"size": 3, "failed": [2]}
+
+
+def test_multi_node_kill_and_limits(broker, submit, fake_lsf):
+    jid = submit(["sleep", "60"], nodes=2, queue="gpu_l4_parallel", walltime_min=30)["job_id"]
+    broker.wait(jid, states=("RUN",))
+    assert broker.ok({"protocol": 1, "op": "kill", "job_ids": [jid], "session": "testsess"})[
+        "killed"
+    ] == [jid]
+    assert broker.wait(jid)["state"] == "EXIT"
+
+    for fields, match in (
+        ({"nodes": 2}, "must name a queue"),
+        ({"nodes": 2, "queue": "gpu_l4"}, "does not take multi-node jobs"),
+        ({"nodes": 5, "queue": "gpu_l4_parallel"}, "maximum of 4"),
+        ({"nodes": 2, "queue": "gpu_l4_parallel", "gpus": 1}, "gpus: not with nodes"),
+        ({"queue": "gpu_l4_parallel", "gpus": 1}, "multi-node jobs only"),
+    ):
+        err = submit(["true"], expect_ok=False, **fields)["error"]
+        assert match in err["message"], fields

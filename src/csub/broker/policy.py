@@ -71,6 +71,12 @@ class QueuePolicy:
     gpu_price_usd_per_hour: float = 0.0
     gmem_allowed: bool = False
     max_gpus: int | None = None
+    # Multi-node jobs, which take whole nodes. node_slots is the slot count of one node of this
+    # queue; a queue that has it takes multi-node jobs and nothing else. node_gpus is the GPUs
+    # of one node. A worker is on the node's own network; node_ib adds the InfiniBand devices.
+    node_slots: int | None = None
+    node_gpus: int | None = None
+    node_ib: bool = False
 
     def summary(self) -> dict[str, Any]:
         d = asdict(self)
@@ -93,6 +99,10 @@ class Limits:
     # against max_pending_per_session, so this is the bound on its width, together with
     # max_estimated_cost_usd, which applies to all of an array's elements added up.
     max_array_size: int = 20000
+    # Nodes one multi-node job may have; 0 forbids multi-node jobs. Only queues with node_slots
+    # take them. max_slots and max_gpus do not apply to such a job (it takes whole nodes); this
+    # and max_estimated_cost_usd bound it.
+    max_nodes: int = 4
     default_cpu_walltime_min: int = 60
     default_gpu_walltime_min: int = 120
     cpu_short_queue: str = "short"
@@ -190,6 +200,7 @@ _LIMITS_KEYS: dict[str, tuple[str, bool]] = {
     "max_estimated_cost_usd": ("float", False),
     "max_pending_per_session": ("int", False),
     "max_array_size": ("int", False),
+    "max_nodes": ("int", False),
     "default_cpu_walltime_min": ("int", False),
     "default_gpu_walltime_min": ("int", False),
     "cpu_short_queue": ("str", False),
@@ -204,6 +215,9 @@ _QUEUE_KEYS: dict[str, tuple[str, bool]] = {
     "gpu_price_usd_per_hour": ("float", False),
     "gmem_allowed": ("bool", False),
     "max_gpus": ("int", False),
+    "node_slots": ("int", False),
+    "node_gpus": ("int", False),
+    "node_ib": ("bool", False),
 }
 _LSF_KEYS: dict[str, tuple[str, bool]] = {
     "profile": ("str", False),
@@ -406,6 +420,7 @@ def parse_policy(  # noqa: C901 - one validator
     _positive(lim, "max_estimated_cost_usd", lwhere, minimum=0)
     _positive(lim, "max_pending_per_session", lwhere, minimum=0)
     _positive(lim, "max_array_size", lwhere, minimum=0)
+    _positive(lim, "max_nodes", lwhere, minimum=0)
     _positive(lim, "slot_price_usd_per_hour", lwhere, minimum=0)
     limits = Limits(**lim)
 
@@ -417,8 +432,6 @@ def parse_policy(  # noqa: C901 - one validator
     for qname, _ in raw_queues.items():
         if not _QUEUE_NAME_RE.match(qname):
             raise PolicyError(f"{source}: invalid queue name {qname!r}")
-        if qname.endswith("_parallel"):
-            raise PolicyError(f"{source}: queues.{qname}: parallel queues are not supported")
         q = _section(raw_queues, qname, _QUEUE_KEYS, f"{source}: queues")
         qwhere = f"{source}: queues.{qname}"
         _positive(q, "mem_per_slot_mb", qwhere)
@@ -434,6 +447,24 @@ def parse_policy(  # noqa: C901 - one validator
             for key in ("slots_per_gpu", "gpu_price_usd_per_hour", "gmem_allowed", "max_gpus"):
                 if key in q:
                     raise PolicyError(f"{qwhere}.{key}: only valid for GPU queues")
+        if "node_slots" in q:
+            _positive(q, "node_slots", qwhere)
+            if gpu:
+                if "node_gpus" not in q:
+                    raise PolicyError(
+                        f"{qwhere}.node_gpus: required with node_slots on a GPU queue"
+                    )
+                _positive(q, "node_gpus", qwhere)
+            elif "node_gpus" in q:
+                raise PolicyError(f"{qwhere}.node_gpus: only valid for GPU queues")
+        else:
+            for key in ("node_gpus", "node_ib"):
+                if key in q:
+                    raise PolicyError(f"{qwhere}.{key}: requires node_slots")
+            if qname.endswith("_parallel"):
+                raise PolicyError(
+                    f"{qwhere}: a parallel queue takes multi-node jobs only; give node_slots"
+                )
         queues[qname] = QueuePolicy(name=qname, **q)
 
     for key in ("cpu_short_queue", "cpu_default_queue"):
@@ -442,6 +473,8 @@ def parse_policy(  # noqa: C901 - one validator
             raise PolicyError(f"{lwhere}.{key}: queue {qn!r} is not defined")
         if queues[qn].gpu:
             raise PolicyError(f"{lwhere}.{key}: queue {qn!r} must be a CPU queue")
+        if queues[qn].node_slots:
+            raise PolicyError(f"{lwhere}.{key}: queue {qn!r} takes multi-node jobs only")
 
     # --- lsf ---
     lsf_cfg = LsfConfig(**lsf)

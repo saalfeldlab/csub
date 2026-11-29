@@ -49,6 +49,7 @@ max_gpus = 8
 max_walltime_min = 20160
 max_estimated_cost_usd = 200
 max_pending_per_session = 100   # pending jobs per session before submit is refused; 0 = no cap
+max_nodes = 4                     # nodes per multi-node job; 0 = no multi-node jobs
 default_cpu_walltime_min = 60
 default_gpu_walltime_min = 120
 cpu_short_queue = "short"
@@ -127,6 +128,66 @@ max_walltime_min = 20160
 gpu = true
 slots_per_gpu = 12
 gpu_price_usd_per_hour = 2.40
+
+# Multi-node jobs go to the parallel queues and take whole nodes (the cluster's esub requires
+# it). node_slots and node_gpus are one node of the queue. A worker is on the node's own
+# network; node_ib adds the InfiniBand devices, over which the training data then travels.
+[queues.gpu_l4_parallel]
+mem_per_slot_mb = 15360
+max_walltime_min = 20160
+gpu = true
+slots_per_gpu = 8
+gpu_price_usd_per_hour = 0.10
+node_slots = 64
+node_gpus = 8
+
+[queues.gpu_rtx6000_parallel]
+mem_per_slot_mb = 15360
+max_walltime_min = 20160
+gpu = true
+slots_per_gpu = 16
+gpu_price_usd_per_hour = 0.50
+node_slots = 128
+node_gpus = 8
+
+[queues.gpu_a100_parallel]
+mem_per_slot_mb = 40960
+max_walltime_min = 20160
+gpu = true
+slots_per_gpu = 12
+gpu_price_usd_per_hour = 0.20
+node_slots = 48
+node_gpus = 4
+
+[queues.gpu_h100_parallel]
+mem_per_slot_mb = 40960
+max_walltime_min = 20160
+gpu = true
+slots_per_gpu = 12
+gpu_price_usd_per_hour = 0.65
+node_slots = 96
+node_gpus = 8
+node_ib = true
+
+[queues.gpu_h200_parallel]
+mem_per_slot_mb = 40960
+max_walltime_min = 20160
+gpu = true
+slots_per_gpu = 12
+gpu_price_usd_per_hour = 0.80
+node_slots = 96
+node_gpus = 8
+node_ib = true
+
+[queues.gpu_b300_parallel]
+mem_per_slot_mb = 40960
+max_walltime_min = 20160
+gpu = true
+slots_per_gpu = 12
+gpu_price_usd_per_hour = 2.40
+node_slots = 96
+node_gpus = 8
+node_ib = true
 
 [lsf]
 profile = "/etc/profile.d/profile.lsf.sh"

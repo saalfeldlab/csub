@@ -353,6 +353,15 @@ def _signal_sequence(pgid: int, first: int, grace: float) -> None:
             time.sleep(0.05)
 
 
+def _hosts(job: dict, host: str) -> list[str]:
+    """The job's nodes. -R "span[ptile=P]" spreads the slots P to a node; such nodes are named
+    127.0.0.1, 127.0.0.2, ... so that their names resolve without a network."""
+    span = re.search(r"span\[ptile=(\d+)\]", " ".join(job["extra"].get("-R", [])))
+    if not span:
+        return [host]
+    return [f"127.0.0.{i}" for i in range(1, max(1, job["slots"] // int(span.group(1))) + 1)]
+
+
 def _job_env(job: dict, host: str) -> dict[str, str]:
     pw = pwd.getpwuid(os.getuid())
     if job["env_mode"] == "none":
@@ -365,6 +374,10 @@ def _job_env(job: dict, host: str) -> dict[str, str]:
         }
     else:
         env = dict(os.environ)
+    hosts = _hosts(job, host)
+    per_host = job["slots"] // len(hosts)
+    hostfile = work_dir() / "spool" / f"{job['id']}.{job.get('index', 0)}.hosts"
+    hostfile.write_text("".join(f"{h}\n" for h in hosts for _ in range(per_host)))
     env.update(
         {
             "LSB_JOBID": job["id"],
@@ -372,8 +385,10 @@ def _job_env(job: dict, host: str) -> dict[str, str]:
             "LSB_QUEUE": job["queue"],
             "LSB_DJOB_NUMPROC": str(job["slots"]),
             "LSB_MAX_NUM_PROCESSORS": str(job["slots"]),
-            "LSB_HOSTS": " ".join([host] * job["slots"]),
-            "LSB_MCPU_HOSTS": f"{host} {job['slots']}",
+            "LSB_HOSTS": " ".join(h for h in hosts for _ in range(per_host)),
+            "LSB_MCPU_HOSTS": " ".join(f"{h} {per_host}" for h in hosts),
+            "LSB_DJOB_HOSTFILE": str(hostfile),
+            "LSF_BINDIR": os.path.dirname(os.path.abspath(__file__)),
             "LSB_JOBFILENAME": job["spool"],
             "LSB_SUB_HOST": "fakesubmit",
             "LSB_EXEC_CLUSTER": "fake",
@@ -416,7 +431,7 @@ def run_job(job_id: str) -> int:
             if ready:
                 job["status"] = "RUN"
                 job["start_time"] = time.time()
-                job["exec_host"] = host
+                job["exec_host"] = _hosts(job, host)[0]
         if ready:
             break
         time.sleep(0.1)

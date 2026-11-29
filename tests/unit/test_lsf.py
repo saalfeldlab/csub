@@ -206,7 +206,8 @@ def test_parse_usage_summary():
 def test_bjobs_array_elements():
     # Every element of an array is a row with the array's job id and its own index.
     out = (
-        "7|1|DONE|-|short|h01|csub-a[1]|-|-|-|0 second(s)|15 G\n7|2|EXIT|3|short|h02|csub-a[2]|-|-|-|0 second(s)|15 G\n"
+        "7|1|DONE|-|short|h01|csub-a[1]|-|-|-|0 second(s)|15 G\n"
+        "7|2|EXIT|3|short|h02|csub-a[2]|-|-|-|0 second(s)|15 G\n"
         "7|3|PEND|-|short|-|csub-a[3]|-|-|-|0 second(s)|15 G\n"
     )
     lsf, _ = runner((0, out, ""))

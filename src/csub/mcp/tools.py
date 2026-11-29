@@ -104,7 +104,10 @@ TOOLS: dict[str, ToolDef] = {
             "can submit further jobs within this job's mounts, hosts and image; depends_on with "
             "when='ended' lets a job queue its successor. For many runs of one command use "
             "array=N instead of N submissions: one job_id, CSUB_ARRAY_INDEX = 1..N in each "
-            "element, output in <cwd>/.csub/jobs/<job_id>/<index>/.",
+            "element, output in <cwd>/.csub/jobs/<job_id>/<index>/. For work that spans nodes "
+            "(torchrun, Ray) use nodes=N with a queue that has node_slots in csub_probe: the "
+            "command runs once on every node with CSUB_NODE_INDEX, CSUB_NODES, CSUB_HEAD_ADDR "
+            "and CSUB_HEAD_PORT set, and the nodes reach each other.",
             jobspec_schema(exclude=("mounts", "session")),
             _submit,
         ),
@@ -139,7 +142,7 @@ TOOLS: dict[str, ToolDef] = {
         ToolDef(
             "csub_logs",
             "Read a job's stdout/stderr (last tail_lines lines) from the shared filesystem. For "
-            "an array job give index, the element to read.",
+            "an array job give index, the element to read; for a multi-node job, the node.",
             LOGS_ARGS_SCHEMA,
             _logs,
             read_only=True,

@@ -120,6 +120,11 @@ class ResolvedJob:
     array: int | None = None
     array_concurrent: int | None = None
     array_deps: frozenset[str] = frozenset()  # the jobs in depends_on that are array jobs
+    # A multi-node job: slots and gpus are then those of all nodes together.
+    nodes: int | None = None
+    node_slots: int = 0
+    node_gpus: int = 0
+    node_ib: bool = False
 
     def _dependency(self, d: Dependency) -> str:
         # For an array, LSF's exit(ID) holds only when EVERY element failed, and a job whose
@@ -131,8 +136,11 @@ class ResolvedJob:
 
     def bsub_args(self, state_dir: str) -> list[str]:
         args = ["-q", self.queue, "-n", str(self.slots), "-W", str(self.walltime_min)]
+        if self.nodes:
+            # Whole nodes: every node gives all its slots. LSF applies -gpu to each node.
+            args += ["-R", f"span[ptile={self.node_slots}]"]
         if self.gpus:
-            gpu = f"num={self.gpus}"
+            gpu = f"num={self.node_gpus if self.nodes else self.gpus}"
             if self.gpu_mem_gb:
                 gpu += f":gmem={self.gpu_mem_gb}G"
             args += ["-gpu", gpu]
@@ -164,6 +172,8 @@ class ResolvedJob:
                     self.estimated_max_cost_usd * self.array
                 ),
             }
+        if self.nodes:
+            array = {"nodes": self.nodes}
         return {
             **array,
             "queue": self.queue,
@@ -208,13 +218,20 @@ def select_queue(spec: JobSpec, policy: Policy) -> tuple[QueuePolicy, int]:
                 f"queue {spec.queue!r} is unknown or not permitted; allowed: "
                 + ", ".join(sorted(policy.queues))
             )
-        if spec.gpus and not q.gpu:
+        if spec.nodes is not None:
+            pass  # whole nodes: the queue fixes the GPUs
+        elif spec.gpus and not q.gpu:
             raise _policy(
                 f"queue {q.name!r} has no GPUs; GPU queues: " + ", ".join(_gpu_queues(policy))
             )
-        if not spec.gpus and q.gpu:
+        elif not spec.gpus and q.gpu:
             raise _policy(f"queue {q.name!r} is a GPU queue; request gpus >= 1 or use a CPU queue")
     else:
+        if spec.nodes is not None:
+            raise _invalid(
+                "multi-node jobs must name a queue; queues that take them: "
+                + (", ".join(_node_queues(policy)) or "(none)")
+            )
         if spec.gpus:
             raise _invalid(
                 "GPU jobs must name a queue; GPU queues: " + ", ".join(_gpu_queues(policy))
@@ -236,6 +253,10 @@ def select_queue(spec: JobSpec, policy: Policy) -> tuple[QueuePolicy, int]:
             f"walltime {walltime} min exceeds policy maximum of {lim.max_walltime_min} min"
         )
     return q, walltime
+
+
+def _node_queues(policy: Policy) -> list[str]:
+    return sorted(n for n, q in policy.queues.items() if q.node_slots)
 
 
 def _gpu_queues(policy: Policy) -> list[str]:
@@ -543,14 +564,34 @@ def resolve(spec: JobSpec, policy: Policy, ctx: ResolveContext) -> ResolvedJob:
 
     queue, walltime = select_queue(spec, policy)
     lim = policy.limits
+    gpus = spec.gpus
     slots = compute_slots(spec.cpus, spec.mem_mb, queue.mem_per_slot_mb)
-    if slots > lim.max_slots:
+    if spec.nodes is not None:
+        if not lim.max_nodes:
+            raise _policy("multi-node jobs are not permitted by policy")
+        if not queue.node_slots:
+            raise _policy(
+                f"queue {queue.name!r} does not take multi-node jobs; queues that do: "
+                + (", ".join(_node_queues(policy)) or "(none)")
+            )
+        if spec.nodes > lim.max_nodes:
+            raise _policy(f"{spec.nodes} nodes exceeds the maximum of {lim.max_nodes}")
+        if "-R" in check_lsf_extra(spec.lsf_extra, policy):
+            raise _invalid("lsf_extra -R: not with nodes; the broker sets the job's span")
+        slots = spec.nodes * queue.node_slots
+        gpus = spec.nodes * (queue.node_gpus or 0)
+    elif queue.node_slots:
+        raise _policy(
+            f"queue {queue.name!r} takes multi-node jobs only (whole nodes); give nodes, "
+            "or name another queue"
+        )
+    elif slots > lim.max_slots:
         raise _policy(
             f"{spec.cpus} cpus / {spec.mem_mb} MB need {slots} slots "
             f"of {queue.mem_per_slot_mb} MB; "
             f"the maximum is {lim.max_slots}"
         )
-    if spec.gpus:
+    if spec.gpus and spec.nodes is None:
         max_gpus = min(lim.max_gpus, queue.max_gpus or lim.max_gpus)
         if spec.gpus > max_gpus:
             raise _policy(
@@ -577,11 +618,11 @@ def resolve(spec: JobSpec, policy: Policy, ctx: ResolveContext) -> ResolvedJob:
                 f"an array of {spec.array} elements exceeds the maximum of {lim.max_array_size}"
             )
 
-    cost = estimate_cost(slots, spec.gpus, walltime, queue, policy)
+    cost = estimate_cost(slots, gpus, walltime, queue, policy)
     # The cap bounds one request. An array is one request, so its elements count together.
     total = cost * (spec.array or 1)
     if lim.max_estimated_cost_usd and total > lim.max_estimated_cost_usd:
-        each = f"{slots} slots, {spec.gpus} GPUs, {walltime} min"
+        each = f"{slots} slots, {gpus} GPUs, {walltime} min"
         if spec.array:
             raise _policy(
                 f"estimated maximum cost ${total:.2f} ({spec.array} elements of {each}, "
@@ -622,7 +663,7 @@ def resolve(spec: JobSpec, policy: Policy, ctx: ResolveContext) -> ResolvedJob:
         queue=queue.name,
         slots=slots,
         walltime_min=walltime,
-        gpus=spec.gpus,
+        gpus=gpus,
         gpu_mem_gb=spec.gpu_mem_gb,
         image=image,
         mounts=mounts,
@@ -642,6 +683,10 @@ def resolve(spec: JobSpec, policy: Policy, ctx: ResolveContext) -> ResolvedJob:
         array=spec.array,
         array_deps=frozenset(d.job_id for d in deps if ctx.is_array(d.job_id)),
         array_concurrent=spec.array_concurrent,
+        nodes=spec.nodes,
+        node_slots=queue.node_slots or 0,
+        node_gpus=queue.node_gpus or 0,
+        node_ib=queue.node_ib if spec.nodes else False,
     )
     if ctx.parent is not None:
         check_parent(job, ctx.parent)

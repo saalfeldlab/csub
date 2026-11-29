@@ -135,10 +135,42 @@ def test_queue_rules(make_policy, policy_dict):
         "only valid for GPU",
         queues={"cpu_x": {"mem_per_slot_mb": 1, "max_walltime_min": 1, "slots_per_gpu": 2}},
     )
+    # Queues for multi-node jobs: one node's shape and what a worker can reach.
+    q = {"mem_per_slot_mb": 1, "max_walltime_min": 1}
+    gq = {**q, "gpu": True, "slots_per_gpu": 8}
+    p = make_policy(
+        queues={
+            "par": {
+                **gq,
+                "node_slots": 64,
+                "node_gpus": 8,
+                "node_ib": True,
+            },
+            "cpupar": {**q, "node_slots": 32},
+        }
+    )
+    assert p.queues["par"].node_slots == 64 and p.queues["par"].node_ib
+    assert p.queues["cpupar"].node_gpus is None and p.limits.max_nodes == 4
+    assert p.probe_summary()["queues"]["par"]["node_ib"] is True
+    for match, extra in (
+        ("node_gpus: required", {"node_slots": 64}),
+        ("requires node_slots", {"node_ib": True}),
+        ("requires node_slots", {"node_gpus": 8}),
+        ("node_slots", {"node_slots": 0, "node_gpus": 8}),
+        ("unknown key", {"node_slots": 64, "node_gpus": 8, "node_network": "host-net"}),
+    ):
+        _reject(make_policy, match, queues={"par": {**gq, **extra}})
     _reject(
         make_policy,
-        "parallel",
-        queues={"gpu_l4_parallel": {"mem_per_slot_mb": 1, "max_walltime_min": 1}},
+        "only valid for GPU",
+        queues={"cpupar": {**q, "node_slots": 32, "node_gpus": 1}},
+    )
+    _reject(make_policy, "parallel queue takes multi-node", queues={"gpu_l4_parallel": q})
+    _reject(
+        make_policy,
+        "multi-node jobs only",
+        queues={"cpupar": {**q, "node_slots": 32}},
+        limits={"cpu_short_queue": "cpupar"},
     )
     _reject(make_policy, "mem_per_slot_mb is required", queues={"q": {"max_walltime_min": 1}})
     _reject(

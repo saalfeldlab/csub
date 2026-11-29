@@ -45,6 +45,7 @@ LIMITS = {
     "max_name_len": 256,
     "max_lsf_extra": 32,
     "max_array": 1_000_000,
+    "max_nodes": 10_000,
     "max_request_bytes": 4 << 20,
 }
 
@@ -232,6 +233,7 @@ class JobSpec:
     lsf_extra: tuple[str, ...] = ()
     array: int | None = None  # an array job with elements 1..array
     array_concurrent: int | None = None  # at most this many elements running at once
+    nodes: int | None = None  # a multi-node job: the command runs once on each of this many nodes
 
     @classmethod
     def from_dict(cls, d: Any, where: str = "job") -> JobSpec:  # noqa: C901 - one validator
@@ -373,6 +375,29 @@ class JobSpec:
                 raise ProtocolError(f"{where}.array_concurrent: requires array")
             array_concurrent = _int(d["array_concurrent"], f"{where}.array_concurrent", minimum=1)
 
+        nodes = None
+        if "nodes" in d:
+            nodes = _int(d["nodes"], f"{where}.nodes", minimum=2)
+            if nodes > LIMITS["max_nodes"]:
+                raise ProtocolError(f"{where}.nodes: more than {LIMITS['max_nodes']} nodes")
+            # Whole nodes: the queue fixes the cores, memory and GPUs of each. A worker is on the
+            # node's own network, so no host allowlist applies, and it is not where an agent runs.
+            for key in ("cpus", "mem_mb", "gpus", "gpu_mem_gb"):
+                if key in d:
+                    raise ProtocolError(
+                        f"{where}.{key}: not with nodes; a multi-node job takes whole nodes, "
+                        "and the queue sets what each has"
+                    )
+            if array is not None:
+                raise ProtocolError(f"{where}.nodes: not with array")
+            if hosts:
+                raise ProtocolError(
+                    f"{where}.allow_hosts: not with nodes; a worker is on the node's network, "
+                    "where no host allowlist applies"
+                )
+            if agent is not None:
+                raise ProtocolError(f"{where}.agent: not with nodes")
+
         return cls(
             command=command,
             shell=shell,
@@ -395,6 +420,7 @@ class JobSpec:
             lsf_extra=tuple(lsf_extra),
             array=array,
             array_concurrent=array_concurrent,
+            nodes=nodes,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -422,10 +448,14 @@ class JobSpec:
             "session",
             "array",
             "array_concurrent",
+            "nodes",
         ):
             value = getattr(self, key)
             if value is not None:
                 out[key] = value
+        if self.nodes is not None:
+            for key in ("cpus", "mem_mb", "gpus"):  # whole nodes: the queue sets them
+                del out[key]
         return out
 
     def replace(self, **changes: Any) -> JobSpec:
@@ -598,6 +628,8 @@ class SubmitResult:
     array_concurrent: int | None = None
     # For an array job: estimated_max_cost_usd is per element, this is all elements together.
     estimated_max_cost_usd_total: float | None = None
+    # A multi-node job: slots and gpus above are then those of all nodes together.
+    nodes: int | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SubmitResult:
@@ -627,6 +659,9 @@ class JobStatus:
     # An array job: {"size": N, "counts": {state: n}, "failed": [indices]}. state above is then
     # the array's as a whole and exit_code the highest of its elements.
     array: dict[str, Any] | None = None
+    # A multi-node job: {"size": N, "failed": [node indices]}. exit_code above is that of
+    # the first worker to fail.
+    nodes: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> JobStatus:
@@ -858,6 +893,22 @@ JOBSPEC_SCHEMA: dict[str, Any] = {
             "description": "With array: run at most this many elements at the same time.",
             "type": "integer",
             "minimum": 1,
+        },
+        "nodes": {
+            "description": (
+                "Submit a multi-node job on this many whole nodes, for work that connects its own "
+                "workers over TCP (torchrun, Ray). "
+                "The command runs once on EVERY node, each run in its own sandbox, with "
+                "CSUB_NODES, CSUB_NODE_INDEX (1..nodes), CSUB_HEAD_ADDR and CSUB_HEAD_PORT (node "
+                "1's address and a port the other nodes can reach on it) set; output is in "
+                "<cwd>/.csub/jobs/<job_id>/<index>/{stdout,stderr}. A worker is on the "
+                "node's own network, with no host allowlist. Name a queue "
+                "that takes multi-node jobs (csub_probe: queues with node_slots); it fixes the "
+                "cores and GPUs per node, so cpus, mem_mb and gpus are not given. Not with "
+                "array, allow_hosts or agent. Limited by limits.max_nodes."
+            ),
+            "type": "integer",
+            "minimum": 2,
         },
         "lsf_extra": {
             "description": (
