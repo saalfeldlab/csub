@@ -180,3 +180,16 @@ def test_ssh_silent_submit_failure_probe_times_out(tmp_path, monkeypatch):
         t.call(SUBMIT)
     assert [r["op"] for r in _requests(log)] == ["submit", "probe"]
     assert "did not answer" in str(ei.value)
+
+
+def test_ssh_diagnostic_probe_has_its_own_short_timeout(tmp_path, monkeypatch):
+    """The request may wait 600 s; the probe that explains a failure may not."""
+    from csub.transport import ssh
+
+    log = _ssh_that_fails_silently(tmp_path, monkeypatch, "sleep 5")
+    monkeypatch.setattr(ssh, "DIAGNOSE_TIMEOUT_S", 0.5)
+    t = SshTransport("h", control_dir=str(tmp_path / "cm"))
+    assert t.timeout_s == 600.0
+    with pytest.raises(TransportError, match="did not answer within 0.5s"):
+        t.call(SUBMIT)
+    assert [r["op"] for r in _requests(log)] == ["submit", "probe"]

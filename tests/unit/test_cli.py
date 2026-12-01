@@ -302,6 +302,19 @@ def test_probe():
     assert json.loads(run(c, "--json", "probe")[1])["user"] == "u"
 
 
+def test_probe_table_fits_long_queue_names():
+    c = FakeClient()
+    result = c.probe()
+    result.queues["gpu_rtx6000_parallel"] = {"gpu": True, "mem_per_slot_mb": 15360}
+    c.probe = lambda: result
+    lines = run(c, "probe")[1].splitlines()
+    head = next(ln for ln in lines if ln.startswith("QUEUE"))
+    for name in ("short", "gpu_rtx6000_parallel"):
+        row = next(ln for ln in lines if ln.startswith(name))
+        gpu = row.split()[1]
+        assert gpu in ("yes", "-") and row.index(gpu, len(name)) == head.index("GPU")
+
+
 def test_version_and_help():
     with pytest.raises(SystemExit) as e:
         main(["--version"])
