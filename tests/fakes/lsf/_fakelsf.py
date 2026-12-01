@@ -41,6 +41,11 @@ BOOL_FLAGS = {"-Is", "-I", "-Ip", "-XF", "-K", "-H", "-N", "-B", "-r", "-x", "-h
 DEP_RE = re.compile(r"^\s*(done|ended|exit|numexit)\((\d+)(?:\s*,\s*>=\s*1)?\)\s*$")
 # -J "name[1-N]" or "name[1-N]%M": an array job of N elements, at most M running at once.
 ARRAY_NAME_RE = re.compile(r"^(.*)\[1-(\d+)\](?:%(\d+))?$")
+# Why the fake ended a job, as bjobs words it (the job's output file adds a full stop).
+TERM_REASONS = {
+    "TERM_OWNER": "TERM_OWNER: job killed by owner",
+    "TERM_RUNLIMIT": "TERM_RUNLIMIT: job killed after reaching LSF run time limit",
+}
 FIELD_WIDTHS = {
     "jobid": 7,
     "jobindex": 8,
@@ -478,10 +483,8 @@ def run_job(job_id: str) -> int:
         rc = 128 - rc
     status = "DONE" if rc == 0 else "EXIT"
     epilogue = ["", "-" * 60]
-    if term_reason == "TERM_OWNER":
-        epilogue.append("TERM_OWNER: job killed by owner.")
-    elif term_reason == "TERM_RUNLIMIT":
-        epilogue.append("TERM_RUNLIMIT: job killed after reaching LSF run time limit.")
+    if term_reason:
+        epilogue.append(TERM_REASONS[term_reason] + ".")
     epilogue.append("Successfully completed." if rc == 0 else f"Exited with exit code {rc}.")
     run_s = int(time.time() - job["start_time"])
     epilogue += [
@@ -548,6 +551,8 @@ def _field(job: dict, name: str) -> str:
         return f"{int(end - job['start_time']) if started else 0} second(s)"
     if name == "memlimit":
         return f"{15 * job['slots']} G"
+    if name == "exit_reason":
+        return TERM_REASONS.get(job.get("term_reason"), "-")
     raise ValueError(f"bjobs: unknown field {name}")
 
 
