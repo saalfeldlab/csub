@@ -18,6 +18,7 @@ from typing import Any
 META_NAME = "meta.json"
 REQUEST_NAME = "request.json"
 WRAPPER_NAME = "wrapper.sh"
+WORKER_NAME = "worker.sh"  # multi-node jobs: what the launcher starts on each node
 EXIT_CODE_NAME = "exit_code"
 
 
@@ -32,6 +33,7 @@ class JobRecord:
     image: str
     submitted_at: float
     array_size: int = 0  # elements of an array job; 0 for an ordinary job
+    nodes: int = 0  # nodes of a multi-node job; 0 for any other
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

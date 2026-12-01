@@ -51,7 +51,8 @@ def read_logs(
         raise CsubError("not_found", f"no output directory for {what} at {d}")
     if not index and not (d / "stdout").exists() and any(e.name.isdigit() for e in d.iterdir()):
         raise CsubError(
-            "invalid_request", f"job {job_id} is an array job: say which element (index)"
+            "invalid_request",
+            f"job {job_id} is an array job or a multi-node job: say which element or node (index)",
         )
     out: dict[str, str] = {"job_dir": str(d)}
     if stream in ("stdout", "both"):

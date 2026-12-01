@@ -16,6 +16,7 @@ KEEP_ID=0
 SCRATCH=0
 CLAUDE=0
 OPENCODE=0
+NET=()   # the multi-node flags, in order
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -23,6 +24,9 @@ while [[ $# -gt 0 ]]; do
     --rw) RW+=("$2"); shift 2 ;;
     --allow) ALLOW+=("$2"); shift 2 ;;
             --scratch) SCRATCH=1; RW+=("/scratch/$(id -un)"); shift ;;
+    --gpu) GPU=1; shift ;;
+    --host-net) NET+=("host-net"); shift ;;
+    --ib) NET+=("ib"); shift ;;
     --claude) CLAUDE=1; shift ;;
     --opencode) OPENCODE=1; shift ;;
     -h|--help) echo "fake sandbox-run.sh"; exit 0 ;;
@@ -35,7 +39,7 @@ if [[ ${#CMD[@]} -eq 0 ]]; then
   echo "No command given after --" >&2; exit 1
 fi
 
-python3 -I - "$IMAGE" "$GPU" "$KEEP_ID" "$SCRATCH" "$CLAUDE" "$OPENCODE" \
+FAKE_NET="${NET[*]:-}" python3 -I - "$IMAGE" "$GPU" "$KEEP_ID" "$SCRATCH" "$CLAUDE" "$OPENCODE" \
   "${CSUB_FAKE_SANDBOX_LOG:-}" "$PWD" "${#RO[@]}" "${#RW[@]}" "${#ALLOW[@]}" \
   "${RO[@]+"${RO[@]}"}" "${RW[@]+"${RW[@]}"}" "${ALLOW[@]+"${ALLOW[@]}"}" "${CMD[@]}" <<'PY'
 import json, os, sys
@@ -50,7 +54,7 @@ rec = {
     "script": "sandbox-run.sh", "image": image, "ro": ro, "rw": rw, "allow": allow,
     "gpu": gpu == "1", "keep_id": keep == "1", "scratch": scratch == "1",
     "claude": claude == "1", "opencode": opencode == "1",
-    "cmd": cmd, "cwd": cwd, "pid": os.getppid(),
+    "cmd": cmd, "cwd": cwd, "pid": os.getppid(), "net": os.environ.get("FAKE_NET", "").split(),
     "env": {k: os.environ.get(k) for k in ("LSB_JOBID", "LSB_DJOB_NUMPROC", "CUDA_VISIBLE_DEVICES")},
 }
 line = json.dumps(rec)

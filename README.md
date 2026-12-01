@@ -158,6 +158,7 @@ Policy rejections come back as tool errors, so the agent can fix its request.
 | `lsf_extra`    | extra `bsub` flags, one per entry (`-flag` or `-flag value`); only flags the policy lists |
 | `array`        | an array job of this many elements, numbered 1 to `array`; see [Array jobs](#array-jobs) |
 | `array_concurrent` | with `array`: at most this many elements running at once       |
+| `nodes`        | a multi-node job on this many whole nodes; see [Multi-node jobs](#multi-node-jobs) |
 
 The broker answers with the job id and the resolved request: queue, slots, walltime, mounts and
 an estimated maximum cost.
@@ -206,6 +207,44 @@ take its index as an argument. The same pattern runs any sparse set of indices. 
 new job with its own id and output directory. Index lists (`--array 3,17,42`) and rerunning
 failed elements in place are not supported.
 
+## Multi-node jobs
+
+`nodes: N` (CLI: `--nodes N`) submits one job on N whole nodes, for work that spreads over
+nodes itself: `torchrun`, Ray, anything that connects its workers over TCP. The command runs
+once on every node, each run in its own sandbox. The job script, which stays outside the
+sandboxes, starts them with `blaunch`.
+
+```
+csub submit --nodes 2 --queue gpu_h200_parallel -- sh -c '
+  torchrun --nnodes "$CSUB_NODES" --nproc-per-node 8 --node-rank $((CSUB_NODE_INDEX - 1)) \
+    --rdzv-endpoint "$CSUB_HEAD_ADDR:$CSUB_HEAD_PORT" train.py'
+csub logs 123456 --index 2       # one node's output
+```
+
+- **What each run is given.** `CSUB_NODES` is N and `CSUB_NODE_INDEX` is 1 to N. Node 1 is
+  the head: `CSUB_HEAD_ADDR` is its address and `CSUB_HEAD_PORT` a port on it that the other
+  nodes can reach, for a rendezvous or a head process. `CUDA_VISIBLE_DEVICES` names the
+  node's GPUs.
+- **Whole nodes, sized by the queue.** A queue takes multi-node jobs when the policy gives it
+  `node_slots`, and then it takes nothing else. The job gets every slot and GPU of each node,
+  so `cpus`, `mem_mb` and `gpus` are not given. `csub probe` lists such queues.
+- **Network.** A worker is on the node's own network, so the job's nodes reach each other at
+  full speed. Nothing limits where a worker connects: the host allowlist of ordinary jobs
+  does not apply to it. It holds no keys or tokens and has no broker. `node_ib = true` on a
+  queue adds the InfiniBand devices. See "Multi-node jobs" in the agentic-sandbox README.
+- **One job id.** Status, wait, kill and `depends_on` work as for any job. The exit code is
+  that of the first worker to fail. The other workers are stopped then, so a job does not
+  hold its nodes waiting for a node that is gone. Status names the nodes whose worker failed:
+  `"nodes": {"size": 2, "failed": [2]}`. The usage figures are LSF's for the whole job.
+- **Output** of node `i` is in `<cwd>/.csub/jobs/<job_id>/<i>/stdout` and `stderr`.
+- **Limits.** `limits.max_nodes` bounds N (default 4; 0 forbids multi-node jobs).
+  `max_slots` and `max_gpus` do not apply, since the job takes whole nodes. The cost cap does.
+- **Not with** `array`, `allow_hosts` or `agent`. A worker has no broker, so it cannot submit
+  jobs. The agent that submitted the job can.
+- **Requirements.** The broker's `state_dir` must be on storage every node sees (a home
+  directory on NFS is), and the sandbox scripts must be agentic-sandbox with `--host-net`
+  and `--ib`. Under podman every node pulls the image before any worker starts.
+
 ## Inside a job
 
 Output goes to `<cwd>/.csub/jobs/<job_id>/stdout` and `stderr`. `HOME` is
@@ -217,6 +256,10 @@ wrapper mounts the installed client into the container.
 | `CSUB_JOB_ID`         | this job's id                                  |
 | `CSUB_ARRAY_INDEX`    | in an array job: this element's number, from 1 |
 | `CSUB_ARRAY_SIZE`     | in an array job: the number of elements        |
+| `CSUB_NODES`          | in a multi-node job: the number of nodes       |
+| `CSUB_NODE_INDEX`     | in a multi-node job: this node's number, from 1 |
+| `CSUB_HEAD_ADDR`      | in a multi-node job: the address of node 1     |
+| `CSUB_HEAD_PORT`      | in a multi-node job: a port on node 1 the other nodes can reach |
 | `CSUB_WALLTIME_MIN`   | the job's walltime                             |
 | `CSUB_DEADLINE_EPOCH` | when the job will be killed (Unix time)        |
 | `CSUB_MOUNTS`         | this job's mounts (the default for child jobs) |
@@ -259,6 +302,7 @@ max_walltime_min = 2880
 max_estimated_cost_usd = 50               # per job; 0 = no cap
 max_pending_per_session = 100             # pending jobs per session before submit is refused; 0 = no cap
 max_array_size = 20000                    # elements per array job; 0 = no array jobs
+max_nodes = 4                             # nodes per multi-node job; 0 = no multi-node jobs
 slot_price_usd_per_hour = 0.05
 cpu_short_queue = "short"                 # used when walltime fits its maximum
 cpu_default_queue = "long"
@@ -277,6 +321,16 @@ max_walltime_min = 1440
 gpu = true
 slots_per_gpu = 8                         # more slots than this per GPU are refused
 gpu_price_usd_per_hour = 0.5
+
+[queues.gpu_parallel]                     # multi-node jobs only: whole nodes
+mem_per_slot_mb = 16384
+max_walltime_min = 1440
+gpu = true
+slots_per_gpu = 8
+gpu_price_usd_per_hour = 0.5
+node_slots = 64                           # the slots of one node of this queue
+node_gpus = 8                             # the GPUs of one node
+node_ib = true                            # also bind the InfiniBand devices
 
 [lsf]
 profile = "/etc/profile.d/lsf.sh"         # sourced before bsub/bjobs/bkill

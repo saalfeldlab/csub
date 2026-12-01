@@ -395,7 +395,9 @@ def test_depends_on(make_spec, policy, ctx):
     reject("not_found", "dependency 14", make_spec(depends_on=["14"]), policy, ok_ctx)
     # "exit" on an array job: all elements ended and at least one failed
     arr_ctx = replace(ok_ctx, is_array=lambda job_id: job_id == "13")
-    spec = make_spec(depends_on=[{"job_id": "12", "when": "exit"}, {"job_id": "13", "when": "exit"}])
+    spec = make_spec(
+        depends_on=[{"job_id": "12", "when": "exit"}, {"job_id": "13", "when": "exit"}]
+    )
     args = resolve(spec, policy, arr_ctx).bsub_args("/state")
     assert args[args.index("-w") + 1] == "exit(12) && ended(13) && numexit(13, >= 1)"
     spec = make_spec(depends_on=["13", {"job_id": "13", "when": "ended"}])
@@ -567,3 +569,61 @@ def test_array_job(make_spec, policy, ctx, make_policy):
     with pytest.raises(CsubError, match="array jobs are not permitted"):
         resolve(make_spec(array=2), off, ctx)
     resolve(make_spec(), off, ctx)
+
+
+# --- multi-node jobs ------------------------------------------------------------------------
+
+
+def test_multi_node_job(make_spec, policy, ctx, make_policy):
+    job = resolve(make_spec(name="ddp", nodes=2, queue="gpu_h200_parallel"), policy, ctx)
+    # whole nodes: every slot and GPU of each, all nodes together in slots and gpus
+    assert (job.nodes, job.slots, job.gpus) == (2, 192, 16)
+    assert job.node_ib and job.keep_id == policy.keep_id
+    args = job.bsub_args("/s")
+    assert args[args.index("-n") + 1] == "192"
+    assert args[args.index("-R") + 1] == "span[ptile=96]"
+    assert args[args.index("-gpu") + 1] == "num=8"  # LSF applies -gpu to each node
+    assert args[args.index("-J") + 1] == "csub-ddp"
+    r = job.to_response()
+    assert r["nodes"] == 2 and r["slots"] == 192
+    # 120 min: 192 slots at $0.05 and 16 GPUs at $0.80 an hour
+    assert r["estimated_max_cost_usd"] == pytest.approx(2 * (192 * 0.05 + 16 * 0.80))
+
+    eth = resolve(make_spec(nodes=2, queue="gpu_l4_parallel"), policy, ctx)
+    assert not eth.node_ib and eth.slots == 128
+
+    plain = resolve(make_spec(name="one"), policy, ctx)
+    assert plain.nodes is None and "nodes" not in plain.to_response()
+    assert "-R" not in plain.bsub_args("/s")
+
+    for fields, code, match in (
+        (
+            {"nodes": 2},
+            "invalid_request",
+            "must name a queue; queues that take them: gpu_a100_parallel",
+        ),
+        ({"nodes": 2, "queue": "gpu_h200"}, "policy_violation", "does not take multi-node jobs"),
+        (
+            {"nodes": 5, "queue": "gpu_l4_parallel"},
+            "policy_violation",
+            "5 nodes exceeds the maximum of 4",
+        ),
+        ({"queue": "gpu_l4_parallel", "gpus": 1}, "policy_violation", "takes multi-node jobs only"),
+        (
+            {"nodes": 4, "queue": "gpu_b300_parallel", "walltime_min": 180},
+            "policy_violation",
+            "exceeds the per-job cap",
+        ),
+    ):
+        with pytest.raises(CsubError, match=match) as e:
+            resolve(make_spec(**fields), policy, ctx)
+        assert e.value.code == code, fields
+
+    off = make_policy(limits={"max_nodes": 0})
+    with pytest.raises(CsubError, match="multi-node jobs are not permitted"):
+        resolve(make_spec(nodes=2, queue="gpu_l4_parallel"), off, ctx)
+    # the broker sets the job's span; a granted -R cannot add another
+    granted = make_policy(broker={"lsf_extra_allow": ["-R"]})
+    for entry in ("-R select[x]", '"-R" "span[hosts=1]"'):  # quoting the flag hides nothing
+        with pytest.raises(CsubError, match="-R: not with nodes"):
+            resolve(make_spec(nodes=2, queue="gpu_l4_parallel", lsf_extra=[entry]), granted, ctx)

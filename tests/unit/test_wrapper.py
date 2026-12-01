@@ -20,6 +20,7 @@ from csub.broker.wrapper import (
     EXIT_SCRIPT_WRITE,
     mounts_env_value,
     render_inner,
+    render_worker,
     render_wrapper,
 )
 from tests.support.procs import wait_until
@@ -471,3 +472,66 @@ def test_execute_array_elements(make_spec, policy, ctx, exec_env, project_dir, f
         assert (out / "stdout").read_text() == f"element {index} of 2\n"
     assert not (job_dir / "exit_code").exists()  # nothing at the array's own level
     assert not (project_dir / ".csub" / "jobs" / "42" / "stdout").exists()
+
+
+# --- multi-node jobs ------------------------------------------------------------------------
+
+
+def _worker(job):
+    return render_worker(job, state_dir=STATE, scripts_dir=SCRIPTS, home="/home/u")
+
+
+def test_multi_node_launcher_and_worker(render):
+    job, text, _ = render(name="ddp", nodes=2, queue="gpu_h200_parallel", scratch=True)
+    # The launcher: no sandbox and no broker of its own; one worker.sh per node through blaunch.
+    assert "csub.sock" not in text and "--serve" not in text and SCRIPTS not in text
+    assert 'while [ ! -f "$JOB_DIR/worker.sh" ]' in text
+    assert '[ "$N" -eq 2 ] || {' in text  # LSF must have given the nodes that were asked for
+    assert (
+        '"$BLAUNCH" -z "$h" /bin/sh "$JOB_DIR/worker.sh" "$i" "$ADDR" "$PORT" "$LSB_JOBID" &'
+        in text
+    )
+    assert (
+        "podman --events-backend=none pull -q" in text
+    )  # every node pulls before any worker starts
+    assert '[ -n "$rc" ] && echo "$rc" > "$JOB_DIR/exit_code"' in text
+    subprocess.run(["sh", "-n"], input=text, text=True, check=True)
+
+    worker = _worker(job)
+    assert 'RUN_DIR="$JOB_DIR"/"$1"' in worker and 'echo "$rc" > "$RUN_DIR/exit_code"' in worker
+    assert '/csub/"$LSB_JOBID"."$1"; mkdir -p "$SCRATCH"' in worker
+    # InfiniBand queue: the node's own network with the InfiniBand devices, and no broker socket
+    assert "--gpu \\\n    --host-net \\\n    --ib \\\n" in worker
+    assert "--keep-id" in worker and "csub.sock" not in worker
+    assert worker.rstrip().splitlines()[-3].endswith('"$(date +%s)" "" "$1" "$2" "$3"')
+    subprocess.run(["sh", "-n"], input=worker, text=True, check=True)
+
+    inner = render_inner(job)
+    assert '/.csub/jobs/"$1"/"$7"\n' in inner
+    assert (
+        'export CSUB_NODES=2 CSUB_NODE_INDEX="$7" CSUB_HEAD_ADDR="$8" CSUB_HEAD_PORT="$9"' in inner
+    )
+    assert "CSUB_SOCKET" not in inner and "CSUB_TRANSPORT" not in inner
+    subprocess.run(["sh", "-n"], input=inner, text=True, check=True)
+
+
+def test_multi_node_ethernet_queue_and_bwrap(render, make_spec, make_policy, ctx):
+    job, text, _ = render(nodes=3, queue="gpu_l4_parallel")
+    worker = _worker(job)
+    assert "--host-net" in worker and "--ib" not in worker
+    assert "--keep-id" in worker
+    # bwrap: no image to pull, and the worker starts in the job's cwd
+    bw = resolve(
+        make_spec(nodes=2, queue="gpu_l4_parallel"), make_policy(broker={"sandbox": "bwrap"}), ctx
+    )
+    launcher = render_wrapper(
+        bw, state_dir=STATE, scripts_dir=SCRIPTS, broker_cmd=BROKER, home="/home/u"
+    )
+    assert "podman" not in launcher
+    assert f"cd {bw.cwd} || exit 95" in _worker(bw)
+
+
+def test_ordinary_job_has_no_multi_node_parts(render):
+    job, text, _ = render(name="one")
+    assert "blaunch" not in text.lower() and "worker.sh" not in text
+    assert "CSUB_NODE" not in render_inner(job) and "CSUB_HEAD" not in render_inner(job)

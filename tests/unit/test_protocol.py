@@ -247,3 +247,26 @@ def test_array_fields():
     ):
         with pytest.raises(ProtocolError, match=match):
             JobSpec.from_dict({"command": ["true"], **bad})
+
+
+def test_nodes_fields():
+    spec = JobSpec.from_dict({"command": ["true"], "nodes": 2, "queue": "gpu_h200_parallel"})
+    assert spec.nodes == 2
+    d = spec.to_dict()
+    # whole nodes: the request carries no sizes
+    assert d["nodes"] == 2 and not {"cpus", "mem_mb", "gpus"} & set(d)
+    assert JobSpec.from_dict(d) == spec
+    assert "nodes" not in JobSpec.from_dict({"command": ["true"]}).to_dict()
+    for bad, match in (
+        ({"nodes": 1}, "nodes: must be >= 2"),
+        ({"nodes": "2"}, "nodes: expected integer"),
+        ({"nodes": 10_001}, "more than 10000 nodes"),
+        ({"nodes": 2, "cpus": 4}, "cpus: not with nodes"),
+        ({"nodes": 2, "mem_mb": 100}, "mem_mb: not with nodes"),
+        ({"nodes": 2, "gpus": 1}, "gpus: not with nodes"),
+        ({"nodes": 2, "array": 3}, "nodes: not with array"),
+        ({"nodes": 2, "allow_hosts": ["pypi.org"]}, "allow_hosts: not with nodes"),
+        ({"nodes": 2, "agent": "claude"}, "agent: not with nodes"),
+    ):
+        with pytest.raises(ProtocolError, match=match):
+            JobSpec.from_dict({"command": ["true"], **bad})

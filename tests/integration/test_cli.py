@@ -56,7 +56,7 @@ def test_cli_roundtrip(cli, project_dir):
     cp = cli("--json", "status", jid)
     assert json.loads(cp.stdout)[0]["state"] == "DONE"
     cp = cli("--json", "probe")
-    assert len(json.loads(cp.stdout)["queues"]) == 11
+    assert len(json.loads(cp.stdout)["queues"]) == 17
     assert (project_dir / ".csub" / "jobs" / jid / "stdout").read_text() == "hi\n"
 
 
@@ -102,3 +102,38 @@ def test_cli_array(cli, project_dir):
     assert cp.returncode != 0 and "array job" in cp.stderr and "index" in cp.stderr
     cp = cli("logs", jid, "--index", "9", check=False)
     assert cp.returncode != 0 and "element 9" in cp.stderr
+
+
+def test_cli_multi_node(cli, project_dir):
+    cp = cli(
+        "submit", "--name", "ddp", "--walltime", "10", "--nodes", "2", "--queue", "gpu_l4_parallel",
+        "--", "sh", "-c", 'echo "node $CSUB_NODE_INDEX of $CSUB_NODES"; [ $CSUB_NODE_INDEX != 2 ]',
+    )  # fmt: skip
+    assert (
+        cp.stdout.startswith("Multi-node job ")
+        and "(2 nodes) submitted to gpu_l4_parallel" in cp.stdout
+    )
+    assert "(128 slots, 10 min, " in cp.stdout
+    jid = cp.stdout.split()[2]
+    cp = cli("wait", jid, "--timeout", "60", check=False)
+    # the job failed because node 2 did; wait shows that node's output
+    assert cp.returncode != 0 and f"Job {jid}: EXIT (exit 1)" in cp.stdout
+    assert "node 2 of 2" in cp.stdout
+    st = json.loads(cli("--json", "status", jid).stdout)[0]
+    assert st["nodes"] == {"size": 2, "failed": [2]}
+    assert cli("logs", jid, "--index", "1", "--stdout").stdout == "node 1 of 2\n"
+    cp = cli("logs", jid, check=False)
+    assert cp.returncode != 0 and "say which element or node" in cp.stderr
+    cp = cli(
+        "submit",
+        "--nodes",
+        "2",
+        "--gpus",
+        "1",
+        "--queue",
+        "gpu_l4_parallel",
+        "--",
+        "true",
+        check=False,
+    )
+    assert cp.returncode != 0 and "whole nodes" in cp.stderr

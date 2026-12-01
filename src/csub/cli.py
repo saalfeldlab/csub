@@ -133,6 +133,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--array-concurrent", type=int, metavar="M", help="with --array: at most M at a time"
     )
+    s.add_argument(
+        "--nodes",
+        type=int,
+        metavar="N",
+        help="a multi-node job on N whole nodes; the command runs once on each, with "
+        "CSUB_NODE_INDEX = 1..N, CSUB_HEAD_ADDR and CSUB_HEAD_PORT set",
+    )
     s.add_argument("--cwd")
     s.add_argument("--session")
     s.add_argument("--shell", action="store_true", help="run a script body instead of an argv")
@@ -171,7 +178,12 @@ def build_parser() -> argparse.ArgumentParser:
     lg.add_argument("--tail", type=int)
     lg.add_argument("--follow", "-f", action="store_true", help="keep printing until the job ends")
     lg.add_argument("--cwd", help="the job's working directory (default: ask the broker)")
-    lg.add_argument("--index", type=int, metavar="I", help="for an array job: which element")
+    lg.add_argument(
+        "--index",
+        type=int,
+        metavar="I",
+        help="for an array job: which element; multi-node: which node",
+    )
 
     sub.add_parser("probe", help="show what the broker allows: queues, limits, images, hosts")
 
@@ -228,6 +240,11 @@ def spec_from_args(ns: argparse.Namespace, stdin: TextIO) -> JobSpec:
         d["array"] = ns.array
     if ns.array_concurrent is not None:
         d["array_concurrent"] = ns.array_concurrent
+    if ns.nodes is not None:
+        if ns.cpus != 1 or ns.gpus or ns.mem:
+            raise UsageError("--nodes takes whole nodes: leave out --cpus, --mem and --gpus")
+        d["nodes"] = ns.nodes
+        del d["cpus"], d["gpus"]
     if ns.env:
         d["env"] = parse_env(ns.env)
     if ns.allow:
@@ -369,6 +386,8 @@ def cmd_submit(ns, client: Client, out: TextIO, stdin: TextIO) -> int:
         else:
             cost = f"est. max ${r.estimated_max_cost_usd:.2f}"
             what = f"Job {r.job_id}"
+            if r.nodes:
+                what = f"Multi-node job {r.job_id} ({_plural(r.nodes, 'node')})"
         out.write(
             f"{what} submitted to {r.queue}{via} "
             f"({_plural(r.slots, 'slot')}, {r.walltime_min} min, {cost}){billed}\n"

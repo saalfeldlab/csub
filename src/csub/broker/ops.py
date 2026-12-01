@@ -12,8 +12,15 @@ from csub import __version__
 from csub.broker.lsf import LsfRunner, parse_usage_summary
 from csub.broker.policy import Policy
 from csub.broker.resolve import Parent, ResolveContext, ResolveError, parent_probe, resolve
-from csub.broker.state import META_NAME, REQUEST_NAME, WRAPPER_NAME, JobRecord, StateDir
-from csub.broker.wrapper import render_wrapper
+from csub.broker.state import (
+    META_NAME,
+    REQUEST_NAME,
+    WORKER_NAME,
+    WRAPPER_NAME,
+    JobRecord,
+    StateDir,
+)
+from csub.broker.wrapper import render_worker, render_wrapper
 from csub.protocol import PROTOCOL_VERSION, CsubError, Request, ok_response
 
 
@@ -89,6 +96,17 @@ def op_submit(req: Request, ctx: BrokerContext) -> dict:
             json.dumps({"spec": req.job.to_dict(), "resolved": job.to_response()}, indent=1),
         )
         ctx.state.write_private(pdir / WRAPPER_NAME, wrapper)
+        if job.nodes:
+            ctx.state.write_private(
+                pdir / WORKER_NAME,
+                render_worker(
+                    job,
+                    state_dir=str(ctx.state.root),
+                    scripts_dir=ctx.policy.sandbox_scripts_dir,
+                    home=ctx.home,
+                    umask=ctx.policy.lsf.umask,
+                ),
+            )
         result = ctx.lsf.bsub(job.bsub_args(str(ctx.state.root)), wrapper)
     except BaseException:
         ctx.state.discard_pending(token)
@@ -104,6 +122,7 @@ def op_submit(req: Request, ctx: BrokerContext) -> dict:
         image=job.image,
         submitted_at=time.time(),
         array_size=job.array or 0,
+        nodes=job.nodes or 0,
     )
     ctx.state.write_private(dest / META_NAME, json.dumps(record.to_dict()))
     return ok_response(
@@ -243,6 +262,11 @@ def _status_entry(rec: JobRecord | None, row, ctx: BrokerContext, job_id: str) -
             exit_code = (
                 row.exit_code if row.exit_code is not None else ctx.state.read_exit_code(job_id)
             )
+            if rec is not None and rec.nodes:
+                # The launcher ends the job through LSF when a worker fails, and LSF then
+                # reports its own kill. The launcher's record is the worker's code.
+                recorded = ctx.state.read_exit_code(job_id)
+                exit_code = recorded if recorded is not None else exit_code
         elif state == "DONE":
             exit_code = 0
         else:
@@ -260,7 +284,23 @@ def _status_entry(rec: JobRecord | None, row, ctx: BrokerContext, job_id: str) -
         exec_host = None
         # bjobs has forgotten the job: LSF's own summary in the job's output file remains.
         usage = parse_usage_summary(ctx.state.read_lsf_out(job_id))
+    nodes: dict = {}
+    if rec is not None and rec.nodes:
+        # Which workers failed, from the exit code each recorded on its node. Read only once
+        # the job has ended: asking for a file before it exists leaves a "no such file" in this
+        # host's NFS cache, and the failed worker would then go unnamed for up to a minute.
+        # A worker of a failed job that recorded nothing never started or was cut off. The
+        # launcher stops the other workers when one fails (143, or nothing recorded): those
+        # are named only when no worker failed by itself, as after a kill.
+        failed: list[int] = []
+        if state == "EXIT":
+            codes = [ctx.state.read_exit_code(job_id, i) for i in range(1, rec.nodes + 1)]
+            failed = [i for i, c in enumerate(codes, 1) if c is None or c != 0]
+            own = [i for i in failed if codes[i - 1] not in (None, 143)]
+            failed = own or failed
+        nodes = {"nodes": {"size": rec.nodes, "failed": failed}}
     return {
+        **nodes,
         "job_id": job_id,
         "state": state,
         "exit_code": exit_code,
