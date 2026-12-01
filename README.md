@@ -90,6 +90,11 @@ run time, the most memory it used (`MAXMEM`) and the memory it was given (`MEMLI
 afterwards from the summary LSF wrote at the end of the job's output. A figure LSF does not have,
 such as anything for a job still pending, is empty.
 
+When LSF itself ended a job, `REASON` is LSF's code for why: `TERM_MEMLIMIT` (it used more memory
+than it was given), `TERM_RUNLIMIT` (it ran past its walltime), `TERM_OWNER` (it was killed). The
+full line, as LSF words it, is `exit_reason` with `--json` and in the Python and MCP results, from
+the same two places as the figures. It is empty for a job that finished or failed by itself.
+
 Exit codes: 0 ok, 1 job failed, 2 invalid request, 3 policy violation, 4 transport error,
 5 LSF error, 6 not found, 7 broker misconfigured, 124 timeout.
 

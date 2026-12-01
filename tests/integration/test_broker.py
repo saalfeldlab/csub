@@ -392,6 +392,25 @@ def test_status_reports_usage(broker, submit, broker_env):
     assert e["mem_limit_mb"] == 15360.0 and e["run_time_s"] is not None
 
 
+def test_status_reports_why_lsf_ended_a_job(broker, submit, broker_env):
+    jid = submit(["sleep", "30"])["job_id"]
+    broker.wait(jid, states=("RUN",))
+    broker.ok({"protocol": 1, "op": "kill", "job_ids": [jid]})
+    e = broker.wait(jid)
+    assert e["source"] == "bjobs" and e["state"] == "EXIT"
+    assert e["exit_reason"] == "TERM_OWNER: job killed by owner"
+    failed = submit(["sh", "-c", "exit 3"])["job_id"]
+    assert broker.wait(failed)["exit_reason"] is None  # it failed by itself
+
+    # once bjobs has forgotten the jobs, the reason is the line LSF left in lsf.out, also for
+    # a job that was killed before it could record its exit code
+    broker.env = {**broker_env, "CSUB_FAKE_LSF_CLEAN_PERIOD_S": "0"}
+    e = broker.status(jid)[jid]
+    assert e["source"] in ("exit_code", "record")
+    assert e["exit_reason"] == "TERM_OWNER: job killed by owner"
+    assert broker.status(failed)[failed]["exit_reason"] is None
+
+
 # --- array jobs ---------------------------------------------------------------------------
 
 

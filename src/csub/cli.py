@@ -277,10 +277,10 @@ def _fmt_mb(mb: float | None) -> str:
 
 
 def format_status_table(entries) -> str:
+    # REASON: LSF's code for why it ended the job (TERM_MEMLIMIT), "-" if it did not.
     # MAXMEM/MEMLIM: the most memory the job used, and what it was given.
-    rows = [
-        ("JOBID", "STATE", "EXIT", "QUEUE", "HOST", "CPU", "RUNTIME", "MAXMEM", "MEMLIM", "NAME")
-    ]
+    head = "JOBID STATE EXIT REASON QUEUE HOST CPU RUNTIME MAXMEM MEMLIM NAME"
+    rows = [tuple(head.split())]
     for e in entries:
         state = e.state
         if e.array:
@@ -294,6 +294,7 @@ def format_status_table(entries) -> str:
                 e.job_id,
                 state,
                 "-" if e.exit_code is None else str(e.exit_code),
+                (getattr(e, "exit_reason", None) or "-").partition(":")[0],
                 e.queue or "-",
                 e.exec_host or "-",
                 _fmt_seconds(getattr(e, "cpu_time_s", None)),
@@ -315,6 +316,8 @@ def format_wait(result: WaitResult, out: TextIO) -> None:
         s = e.status
         code = "" if s.exit_code is None else f" (exit {s.exit_code})"
         out.write(f"Job {s.job_id}: {s.state}{code}\n")
+        if reason := getattr(s, "exit_reason", None):
+            out.write(f"LSF ended it: {reason}\n")
         for label, text in (("stdout", e.stdout_tail), ("stderr", e.stderr_tail)):
             if text:
                 out.write(

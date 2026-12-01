@@ -21,6 +21,7 @@ BSUB_BILLING_RE = re.compile(r"This job will be billed to (\S+)")
 BJOBS_FIELDS = (
     "jobid", "jobindex", "stat", "exit_code", "queue", "exec_host", "job_name",
     "cpu_used", "max_mem", "avg_mem", "run_time", "memlimit",
+    "exit_reason",  # last: the only free text, so the split below cannot be thrown off by it
 )  # fmt: skip
 BJOBS_NOT_FOUND_RE = re.compile(r"(No (unfinished |matching |)job|is not found|No job group)", re.I)
 # An element of an array job is named <id[index]>; a kill of a whole array is answered on
@@ -76,6 +77,24 @@ def parse_usage_summary(text: str) -> dict[str, float | None]:
     return out
 
 
+# Why LSF ended a job, as LSF writes it: "TERM_MEMLIMIT: job killed after reaching LSF memory
+# usage limit". bjobs prints it without the full stop that the job's output file ends it with.
+_EXIT_REASON_RE = re.compile(r"^(TERM_[A-Z_]+: .+?)\.?$")
+
+
+def parse_exit_reason(text: str) -> str | None:
+    """Why LSF ended the job, from the job's output file: the line LSF writes directly above its
+    "Exited with ..." verdict, which is the last thing before its usage summary. Only that line
+    counts, so nothing the job printed or was called can pass for a reason. None when LSF gave
+    none: the job ended by itself."""
+    report, found, _ = text.rpartition("Resource usage summary:")
+    lines = [line.strip() for line in report.splitlines() if line.strip()]
+    if not found or len(lines) < 2 or not lines[-1].startswith("Exited"):
+        return None
+    m = _EXIT_REASON_RE.match(lines[-2])
+    return m.group(1) if m else None
+
+
 STATE_MAP = {
     "PEND": "PEND",
     "RUN": "RUN",
@@ -114,6 +133,7 @@ class BjobsRow:
     avg_mem_mb: float | None = None
     run_time_s: float | None = None
     mem_limit_mb: float | None = None
+    exit_reason: str | None = None  # why LSF ended the job, in LSF's words; None if it did not
 
     def usage(self) -> dict[str, float | None]:
         return {
@@ -193,11 +213,12 @@ class LsfRunner:
         cp = self._exec(self.cfg.bjobs, args)
         rows: list[BjobsRow] = []
         for line in cp.stdout.splitlines():
-            parts = line.rstrip("\n").split("|")
+            parts = line.rstrip("\n").split("|", len(BJOBS_FIELDS) - 1)
             if len(parts) != len(BJOBS_FIELDS) or not parts[0].isdigit():
                 continue
             jobid, jobindex, stat, exit_code, queue, exec_host, job_name = parts[:7]
-            cpu_used, max_mem, avg_mem, run_time, memlimit = parts[7:]
+            cpu_used, max_mem, avg_mem, run_time, memlimit, exit_reason = parts[7:]
+            reason = _EXIT_REASON_RE.match(exit_reason.strip())
             rows.append(
                 BjobsRow(
                     index=int(jobindex) if jobindex.isdigit() else 0,
@@ -206,6 +227,7 @@ class LsfRunner:
                     avg_mem_mb=parse_mb(avg_mem),
                     run_time_s=parse_seconds(run_time),
                     mem_limit_mb=parse_mb(memlimit),
+                    exit_reason=reason.group(1) if reason else None,
                     job_id=jobid,
                     stat=stat,
                     exit_code=int(exit_code) if exit_code.isdigit() else None,
