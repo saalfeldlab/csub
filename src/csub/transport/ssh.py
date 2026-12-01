@@ -9,6 +9,10 @@ from typing import Any
 from csub.protocol import PROTOCOL_VERSION
 from csub.transport.base import TransportError, encode, finish
 
+# The probe sent after a silent exit 255 answers in a second or two. It does not get the
+# request's own timeout: the call has already failed and the caller is waiting for the reason.
+DIAGNOSE_TIMEOUT_S = 30.0
+
 
 def default_control_dir() -> str:
     xdg = os.environ.get("XDG_RUNTIME_DIR")
@@ -86,16 +90,17 @@ class SshTransport:
                 f"ssh {self.host} failed (exit status 255); the request may have reached "
                 "the broker."
             )
+        timeout = min(self.timeout_s, DIAGNOSE_TIMEOUT_S)
         try:
             cp = subprocess.run(
                 self._argv(diagnose=True),
                 input=encode({"protocol": PROTOCOL_VERSION, "op": "probe"}),
                 capture_output=True,
                 text=True,
-                timeout=self.timeout_s,
+                timeout=timeout,
             )
         except subprocess.TimeoutExpired:
-            return f"{head} Diagnostic probe did not answer within {self.timeout_s}s."
+            return f"{head} Diagnostic probe did not answer within {timeout:g}s."
         if cp.returncode == 0:
             return f"{head} Diagnostic probe succeeded: the broker is reachable now."
         tail = "\n".join(cp.stderr.strip().splitlines()[-5:]) or f"exit status {cp.returncode}"

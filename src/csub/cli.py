@@ -340,12 +340,13 @@ def wait_exit_code(result: WaitResult) -> int:
 
 def format_probe(p, out: TextIO) -> None:
     out.write(f"broker {p.broker_version} for {p.user}\n\n")
+    w = max([14] + [len(name) + 2 for name in p.queues])  # the longest queue name sets the column
     out.write(
-        f"{'QUEUE':<14}{'GPU':<5}{'MEM/SLOT':>9}{'SLOTS/GPU':>10}{'MAX WALL':>10}{'$/GPU·h':>9}\n"
+        f"{'QUEUE':<{w}}{'GPU':<5}{'MEM/SLOT':>9}{'SLOTS/GPU':>10}{'MAX WALL':>10}{'$/GPU·h':>9}\n"
     )
     for name, q in p.queues.items():
         out.write(
-            f"{name:<14}{'yes' if q.get('gpu') else '-':<5}"
+            f"{name:<{w}}{'yes' if q.get('gpu') else '-':<5}"
             f"{q.get('mem_per_slot_mb', 0) // 1024:>7} GB"
             f"{q.get('slots_per_gpu') or '-':>10}{q.get('max_walltime_min', 0) // 60:>8} h"
             f"{q.get('gpu_price_usd_per_hour') or 0:>9.2f}\n"
