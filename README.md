@@ -240,7 +240,9 @@ csub logs 123456 --index 2       # one node's output
 - **One job id.** Status, wait, kill and `depends_on` work as for any job. The exit code is
   that of the first worker to fail. The other workers are stopped then, so a job does not
   hold its nodes waiting for a node that is gone. Status names the nodes whose worker failed:
-  `"nodes": {"size": 2, "failed": [2]}`. The usage figures are LSF's for the whole job.
+  `"nodes": {"size": 2, "failed": [2]}`. `exit_reason` is what LSF reports, not why a worker
+  failed: if a worker exits 7 and the launcher kills the remaining workers, status reports
+  exit code 7 and the reason `TERM_OWNER`. The usage figures are LSF's for the whole job.
 - **Output** of node `i` is in `<cwd>/.csub/jobs/<job_id>/<i>/stdout` and `stderr`.
 - **Limits.** `limits.max_nodes` bounds N (default 4; 0 forbids multi-node jobs).
   `max_slots` and `max_gpus` do not apply, since the job takes whole nodes. The cost cap does.

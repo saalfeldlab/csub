@@ -613,6 +613,17 @@ def test_multi_node_worker_failure_and_ethernet_queue(broker, submit, fake_sandb
     assert time.monotonic() - t0 < 30
     assert e["state"] == "EXIT" and e["exit_code"] == 7
     assert e["nodes"] == {"size": 3, "failed": [2]}
+    # the reason is what LSF reports, and LSF saw the launcher's bkill of the other workers
+    assert e["exit_reason"] == "TERM_OWNER: job killed by owner"
+
+
+def test_multi_node_reports_why_lsf_ended_it(broker, submit, broker_env):
+    # The launcher saves an exit code when LSF signals it, and LSF's reason is still reported.
+    broker.env = {**broker_env, "CSUB_FAKE_LSF_MINUTE_S": "1"}
+    jid = submit(["sleep", "60"], nodes=2, queue="gpu_l4_parallel", walltime_min=1)["job_id"]
+    e = broker.wait(jid)
+    assert e["state"] == "EXIT" and e["exit_code"] == 141
+    assert e["exit_reason"] == "TERM_RUNLIMIT: job killed after reaching LSF run time limit"
 
 
 def test_multi_node_kill_and_limits(broker, submit, fake_lsf):

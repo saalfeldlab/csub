@@ -265,7 +265,8 @@ def _rows_by_job(rows) -> dict[str, list]:
 
 
 def _status_entry(rec: JobRecord | None, row, ctx: BrokerContext, job_id: str) -> dict:
-    # Why LSF ended the job, in LSF's words. None when LSF did not end it.
+    # What LSF reports as its reason for ending the job, in LSF's words. None when LSF did not
+    # end it.
     exit_reason: str | None = None
     if row is not None:
         state = row.state
@@ -276,12 +277,11 @@ def _status_entry(rec: JobRecord | None, row, ctx: BrokerContext, job_id: str) -
             exit_reason = row.exit_reason
             if rec is not None and rec.nodes:
                 # A multi-node job. When a worker fails, the launcher saves that worker's exit
-                # code and then ends the whole job with bkill. The exit code and the reason
-                # LSF reports are then about that bkill, not about the failure. So the entry
-                # carries the worker's code and no reason.
+                # code and then ends the whole job with bkill. The exit code LSF reports is
+                # then that of the bkill, so the entry carries the code the launcher saved.
+                # The reason stays what LSF reports: TERM_OWNER, for that bkill.
                 recorded = ctx.state.read_exit_code(job_id)
-                if recorded is not None:
-                    exit_code, exit_reason = recorded, None
+                exit_code = recorded if recorded is not None else exit_code
         elif state == "DONE":
             exit_code = 0
         else:
@@ -301,9 +301,8 @@ def _status_entry(rec: JobRecord | None, row, ctx: BrokerContext, job_id: str) -
         lsf_out = ctx.state.read_lsf_out(job_id)
         usage = parse_usage_summary(lsf_out)
         # LSF's reason is in that file too, also for a job LSF killed before it could save an
-        # exit code. A multi-node job with a saved code gets no reason, as above.
-        if not (rec is not None and rec.nodes and exit_code is not None):
-            exit_reason = parse_exit_reason(lsf_out)
+        # exit code.
+        exit_reason = parse_exit_reason(lsf_out)
     nodes: dict = {}
     if rec is not None and rec.nodes:
         # Which workers failed, from the exit code each recorded on its node. Read only once
