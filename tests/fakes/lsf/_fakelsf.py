@@ -41,7 +41,9 @@ BOOL_FLAGS = {"-Is", "-I", "-Ip", "-XF", "-K", "-H", "-N", "-B", "-r", "-x", "-h
 DEP_RE = re.compile(r"^\s*(done|ended|exit|numexit)\((\d+)(?:\s*,\s*>=\s*1)?\)\s*$")
 # -J "name[1-N]" or "name[1-N]%M": an array job of N elements, at most M running at once.
 ARRAY_NAME_RE = re.compile(r"^(.*)\[1-(\d+)\](?:%(\d+))?$")
-# Why the fake ended a job, as bjobs words it (the job's output file adds a full stop).
+# The line LSF reports for each way the fake can end a job: a bkill, or the walltime. The
+# fake's bjobs prints it as its exit_reason field. The report the fake writes at the end of a
+# job's output file has the same line with a full stop after it, as LSF's report does.
 TERM_REASONS = {
     "TERM_OWNER": "TERM_OWNER: job killed by owner",
     "TERM_RUNLIMIT": "TERM_RUNLIMIT: job killed after reaching LSF run time limit",

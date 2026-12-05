@@ -168,8 +168,10 @@ def _array_entry(rec: JobRecord | None, rows: list, ctx: BrokerContext, job_id: 
 
     What the array used is one set of figures: the highest peak memory and the longest run time
     of any element, the CPU time of all of them together, and the memory each was given. There
-    is no average memory for an array. The reason is that of the first failed element LSF
-    ended.
+    is no average memory for an array.
+
+    An array that failed reports one ``exit_reason``: LSF's reason for the lowest-numbered
+    element that LSF ended. It is None when LSF ended none of them.
 
     ``rec`` is None in the moment between bsub accepting the array and the broker writing its
     record: the array is then known from bjobs alone, which lists every element."""
@@ -262,7 +264,8 @@ def _rows_by_job(rows) -> dict[str, list]:
 
 
 def _status_entry(rec: JobRecord | None, row, ctx: BrokerContext, job_id: str) -> dict:
-    exit_reason: str | None = None  # LSF's, and only where the exit code is LSF's too
+    # Why LSF ended the job, in LSF's words. None when LSF did not end it.
+    exit_reason: str | None = None
     if row is not None:
         state = row.state
         if state == "EXIT":
@@ -271,9 +274,10 @@ def _status_entry(rec: JobRecord | None, row, ctx: BrokerContext, job_id: str) -
             )
             exit_reason = row.exit_reason
             if rec is not None and rec.nodes:
-                # The launcher ends the job through LSF when a worker fails, and LSF then
-                # reports its own kill. The launcher's record is the worker's code, and LSF's
-                # reason would be about the launcher's kill.
+                # A multi-node job. When a worker fails, the launcher saves that worker's exit
+                # code and then ends the whole job with bkill. The exit code and the reason
+                # LSF reports are then about that bkill, not about the failure. So the entry
+                # carries the worker's code and no reason.
                 recorded = ctx.state.read_exit_code(job_id)
                 if recorded is not None:
                     exit_code, exit_reason = recorded, None
@@ -295,7 +299,8 @@ def _status_entry(rec: JobRecord | None, row, ctx: BrokerContext, job_id: str) -
         # bjobs has forgotten the job: LSF's own summary in the job's output file remains.
         lsf_out = ctx.state.read_lsf_out(job_id)
         usage = parse_usage_summary(lsf_out)
-        # A job LSF killed outright recorded no exit code, but LSF's reason is in that file too.
+        # LSF's reason is in that file too, also for a job LSF killed before it could save an
+        # exit code. A multi-node job with a saved code gets no reason, as above.
         if not (rec is not None and rec.nodes and exit_code is not None):
             exit_reason = parse_exit_reason(lsf_out)
     nodes: dict = {}

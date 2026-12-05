@@ -279,8 +279,10 @@ def _fmt_mb(mb: float | None) -> str:
 def format_status_table(entries) -> str:
     # REASON: LSF's code for why it ended the job (TERM_MEMLIMIT), "-" if it did not.
     # MAXMEM/MEMLIM: the most memory the job used, and what it was given.
-    head = "JOBID STATE EXIT REASON QUEUE HOST CPU RUNTIME MAXMEM MEMLIM NAME"
-    rows = [tuple(head.split())]
+    rows = [
+        ("JOBID", "STATE", "EXIT", "REASON", "QUEUE", "HOST",
+         "CPU", "RUNTIME", "MAXMEM", "MEMLIM", "NAME"),
+    ]  # fmt: skip
     for e in entries:
         state = e.state
         if e.array:

@@ -209,22 +209,12 @@ def test_status_table_and_empty():
     rc, out, _ = run(c, "status", "1", "2")
     lines = out.splitlines()
     assert rc == 0 and lines[0].split() == [
-"JOBID", "STATE", "EXIT", "REASON", "QUEUE", "HOST", "CPU", "RUNTIME", "MAXMEM", "MEMLIM", "NAME",
+        "JOBID", "STATE", "EXIT", "REASON", "QUEUE", "HOST",
+        "CPU", "RUNTIME", "MAXMEM", "MEMLIM", "NAME",
     ]  # fmt: skip
     assert lines[1].split() == ["1", "RUN", "-", "-", "short", "h1", "-", "-", "-", "-", "a"]
-    assert lines[2].split() == [
-        "2",
-        "EXIT",
-        "130",
-        "TERM_MEMLIMIT",
-        "-",
-        "-",
-        "-",
-        "-",
-        "-",
-        "-",
-        "b",
-    ]
+    killed = ["2", "EXIT", "130", "TERM_MEMLIMIT", "-", "-", "-", "-", "-", "-", "b"]
+    assert lines[2].split() == killed
     assert c.calls[-1] == ("status", ["1", "2"])
     c.statuses = [
         JobStatus(

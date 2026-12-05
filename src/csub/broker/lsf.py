@@ -21,7 +21,9 @@ BSUB_BILLING_RE = re.compile(r"This job will be billed to (\S+)")
 BJOBS_FIELDS = (
     "jobid", "jobindex", "stat", "exit_code", "queue", "exec_host", "job_name",
     "cpu_used", "max_mem", "avg_mem", "run_time", "memlimit",
-    "exit_reason",  # last: the only free text, so the split below cannot be thrown off by it
+    # exit_reason must stay last. It is a sentence, and bjobs() splits a row at most
+    # len(BJOBS_FIELDS) - 1 times, so a "|" in the sentence cannot shift the other fields.
+    "exit_reason",
 )  # fmt: skip
 BJOBS_NOT_FOUND_RE = re.compile(r"(No (unfinished |matching |)job|is not found|No job group)", re.I)
 # An element of an array job is named <id[index]>; a kill of a whole array is answered on
