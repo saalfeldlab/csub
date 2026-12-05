@@ -656,15 +656,14 @@ class JobStatus:
     avg_mem_mb: float | None = None
     run_time_s: float | None = None
     mem_limit_mb: float | None = None  # the memory the job was given, to compare max_mem_mb with
-    # Why LSF ended the job, in LSF's words ("TERM_MEMLIMIT: job killed after reaching LSF memory
-    # usage limit"); None when LSF did not end it: the job finished or failed by itself.
-    exit_reason: str | None = None
     # An array job: {"size": N, "counts": {state: n}, "failed": [indices]}. state above is then
     # the array's as a whole and exit_code the highest of its elements.
     array: dict[str, Any] | None = None
     # A multi-node job: {"size": N, "failed": [node indices]}. exit_code above is that of
     # the first worker to fail.
     nodes: dict[str, Any] | None = None
+    # LSF's reported reason for ending the job, or None if no reason is available.
+    exit_reason: str | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> JobStatus:
