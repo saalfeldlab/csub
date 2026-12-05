@@ -170,8 +170,10 @@ def _array_entry(rec: JobRecord | None, rows: list, ctx: BrokerContext, job_id: 
     of any element, the CPU time of all of them together, and the memory each was given. There
     is no average memory for an array.
 
-    An array that failed reports one ``exit_reason``: LSF's reason for the lowest-numbered
-    element that LSF ended. It is None when LSF ended none of them.
+    An array that has ended reports one ``exit_reason``: LSF's reason for the lowest-numbered
+    element that LSF ended. It is None when LSF ended none of them. LSF can kill an element
+    before it saves an exit code: once bjobs no longer lists it, that element counts as
+    UNKNOWN, and its reason is still read from its output file.
 
     ``rec`` is None in the moment between bsub accepting the array and the broker writing its
     record: the array is then known from bjobs alone, which lists every element."""
@@ -197,10 +199,9 @@ def _array_entry(rec: JobRecord | None, rows: list, ctx: BrokerContext, job_id: 
         else:
             code = ctx.state.read_exit_code(job_id, i)
             state = "UNKNOWN" if code is None else ("DONE" if code == 0 else "EXIT")
-            if code is not None:
-                lsf_out = ctx.state.read_lsf_out(job_id, i)
-                used.append(parse_usage_summary(lsf_out))
-                exit_reason = exit_reason or parse_exit_reason(lsf_out)
+            lsf_out = ctx.state.read_lsf_out(job_id, i)
+            used.append(parse_usage_summary(lsf_out))
+            exit_reason = exit_reason or parse_exit_reason(lsf_out)
         counts[state] = counts.get(state, 0) + 1
         if state == "EXIT":
             failed.append(i)
@@ -219,7 +220,7 @@ def _array_entry(rec: JobRecord | None, rows: list, ctx: BrokerContext, job_id: 
         "job_id": job_id,
         "state": state,
         "exit_code": exit_code,
-        "exit_reason": exit_reason if state == "EXIT" else None,
+        "exit_reason": exit_reason if state in ("EXIT", "UNKNOWN") else None,
         "queue": queue,
         "exec_host": None,
         # bjobs names an element "<job name>[<index>]"
