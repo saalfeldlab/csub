@@ -90,6 +90,11 @@ run time, the most memory it used (`MAXMEM`) and the memory it was given (`MEMLI
 afterwards from the summary LSF wrote at the end of the job's output. A figure LSF does not have,
 such as anything for a job still pending, is empty.
 
+When LSF itself ended a job, `REASON` is LSF's code for why: `TERM_MEMLIMIT` (it used more memory
+than it was given), `TERM_RUNLIMIT` (it ran past its walltime), `TERM_OWNER` (it was killed). The
+full line, as LSF words it, is `exit_reason` with `--json` and in the Python and MCP results, from
+the same two places as the figures. It is empty for a job that finished or failed by itself.
+
 Exit codes: 0 ok, 1 job failed, 2 invalid request, 3 policy violation, 4 transport error,
 5 LSF error, 6 not found, 7 broker misconfigured, 124 timeout.
 
@@ -235,7 +240,9 @@ csub logs 123456 --index 2       # one node's output
 - **One job id.** Status, wait, kill and `depends_on` work as for any job. The exit code is
   that of the first worker to fail. The other workers are stopped then, so a job does not
   hold its nodes waiting for a node that is gone. Status names the nodes whose worker failed:
-  `"nodes": {"size": 2, "failed": [2]}`. The usage figures are LSF's for the whole job.
+  `"nodes": {"size": 2, "failed": [2]}`. `exit_reason` is what LSF reports, not why a worker
+  failed: if a worker exits 7 and the launcher kills the remaining workers, status reports
+  exit code 7 and the reason `TERM_OWNER`. The usage figures are LSF's for the whole job.
 - **Output** of node `i` is in `<cwd>/.csub/jobs/<job_id>/<i>/stdout` and `stderr`.
 - **Limits.** `limits.max_nodes` bounds N (default 4; 0 forbids multi-node jobs).
   `max_slots` and `max_gpus` do not apply, since the job takes whole nodes. The cost cap does.

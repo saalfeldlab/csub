@@ -662,6 +662,8 @@ class JobStatus:
     # A multi-node job: {"size": N, "failed": [node indices]}. exit_code above is that of
     # the first worker to fail.
     nodes: dict[str, Any] | None = None
+    # LSF's reported reason for ending the job, or None if no reason is available.
+    exit_reason: str | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> JobStatus:

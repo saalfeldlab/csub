@@ -392,6 +392,25 @@ def test_status_reports_usage(broker, submit, broker_env):
     assert e["mem_limit_mb"] == 15360.0 and e["run_time_s"] is not None
 
 
+def test_status_reports_why_lsf_ended_a_job(broker, submit, broker_env):
+    jid = submit(["sleep", "30"])["job_id"]
+    broker.wait(jid, states=("RUN",))
+    broker.ok({"protocol": 1, "op": "kill", "job_ids": [jid]})
+    e = broker.wait(jid)
+    assert e["source"] == "bjobs" and e["state"] == "EXIT"
+    assert e["exit_reason"] == "TERM_OWNER: job killed by owner"
+    failed = submit(["sh", "-c", "exit 3"])["job_id"]
+    assert broker.wait(failed)["exit_reason"] is None  # it failed by itself
+
+    # once bjobs has forgotten the jobs, the reason is the line LSF left in lsf.out, also for
+    # a job that was killed before it could record its exit code
+    broker.env = {**broker_env, "CSUB_FAKE_LSF_CLEAN_PERIOD_S": "0"}
+    e = broker.status(jid)[jid]
+    assert e["source"] in ("exit_code", "record")
+    assert e["exit_reason"] == "TERM_OWNER: job killed by owner"
+    assert broker.status(failed)[failed]["exit_reason"] is None
+
+
 # --- array jobs ---------------------------------------------------------------------------
 
 
@@ -439,6 +458,19 @@ def test_array_status_after_lsf_forgot(broker, submit, broker_env, monkeypatch):
     assert e["array"] == {"size": 2, "counts": {"DONE": 1, "EXIT": 1}, "failed": [2]}
     # the figures then come from each element's lsf.<index>.out
     assert e["max_mem_mb"] == 12.0 and e["cpu_time_s"] == 1.0 and e["mem_limit_mb"] == 15360.0
+
+
+def test_array_reason_of_an_element_that_saved_no_exit_code(broker, submit, broker_env, job_dir):
+    jid = submit(["sleep", "60"], array=2)["job_id"]
+    broker.wait(jid, states=("RUN",))
+    broker.ok({"protocol": 1, "op": "kill", "job_ids": [jid]})
+    broker.wait(jid, states=("EXIT",))
+    for index in (1, 2):  # as if LSF had killed each element before it could save its code
+        (job_dir(jid) / str(index) / "exit_code").unlink(missing_ok=True)
+    broker.env = {**broker_env, "CSUB_FAKE_LSF_CLEAN_PERIOD_S": "0"}  # bjobs no longer lists it
+    e = broker.status(jid)[jid]
+    assert e["state"] == "UNKNOWN" and e["array"]["counts"] == {"UNKNOWN": 2}
+    assert e["exit_reason"] == "TERM_OWNER: job killed by owner"
 
 
 def test_array_all_done(broker, submit):
@@ -581,6 +613,17 @@ def test_multi_node_worker_failure_and_ethernet_queue(broker, submit, fake_sandb
     assert time.monotonic() - t0 < 30
     assert e["state"] == "EXIT" and e["exit_code"] == 7
     assert e["nodes"] == {"size": 3, "failed": [2]}
+    # the reason is what LSF reports, and LSF saw the launcher's bkill of the other workers
+    assert e["exit_reason"] == "TERM_OWNER: job killed by owner"
+
+
+def test_multi_node_reports_why_lsf_ended_it(broker, submit, broker_env):
+    # The launcher saves an exit code when LSF signals it, and LSF's reason is still reported.
+    broker.env = {**broker_env, "CSUB_FAKE_LSF_MINUTE_S": "1"}
+    jid = submit(["sleep", "60"], nodes=2, queue="gpu_l4_parallel", walltime_min=1)["job_id"]
+    e = broker.wait(jid)
+    assert e["state"] == "EXIT" and e["exit_code"] == 141
+    assert e["exit_reason"] == "TERM_RUNLIMIT: job killed after reaching LSF run time limit"
 
 
 def test_multi_node_kill_and_limits(broker, submit, fake_lsf):
