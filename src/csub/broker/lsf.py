@@ -12,6 +12,7 @@ import shlex
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from csub.broker.policy import LsfConfig
 from csub.protocol import CsubError
@@ -21,9 +22,11 @@ BSUB_BILLING_RE = re.compile(r"This job will be billed to (\S+)")
 BJOBS_FIELDS = (
     "jobid", "jobindex", "stat", "exit_code", "queue", "exec_host", "job_name",
     "cpu_used", "max_mem", "avg_mem", "run_time", "memlimit",
-    # exit_reason must stay last. It is a sentence, and bjobs() splits a row at most
-    # len(BJOBS_FIELDS) - 1 times, so a "|" in the sentence cannot shift the other fields.
-    "exit_reason",
+    "pend_time", "start_time", "time_left",
+    # The two reasons must stay last, in this order. Each is a sentence, and bjobs() splits a
+    # row at most len(BJOBS_FIELDS) - 2 times, so a "|" in a sentence cannot shift the other
+    # fields. _split_reasons() then tells the two apart.
+    "pend_reason", "exit_reason",
 )  # fmt: skip
 BJOBS_NOT_FOUND_RE = re.compile(r"(No (unfinished |matching |)job|is not found|No job group)", re.I)
 # An element of an array job is named <id[index]>; a kill of a whole array is answered on
@@ -53,6 +56,64 @@ def parse_mb(text: str | None) -> float | None:
     if not unit:
         return None
     return round(float(m.group(1)) * _MB_PER_UNIT[unit.group(1).upper()], 1)
+
+
+# How long a running job has left, as bjobs -o prints it: hours and minutes, then how LSF
+# knows ("L" from the run limit, "E" from an estimate): "158:37 L", "0:5 E".
+_TIME_LEFT_RE = re.compile(r"^\s*(\d+):(\d+)(?:\s+[A-Z])?\s*$")
+# When a job started: "Dec  6 23:33:57 2026" where the cluster shows the year
+# (LSB_DISPLAY_YEAR), "Dec  6 23:33" where it does not.
+_START_TIME_FORMATS = ("%b %d %H:%M:%S %Y", "%b %d %H:%M %Y", "%b %d %H:%M:%S", "%b %d %H:%M")
+
+
+def parse_time_left(text: str | None) -> float | None:
+    """'158:37 L' -> seconds; None for '-' or anything else."""
+    m = _TIME_LEFT_RE.match(text or "")
+    return float(int(m.group(1)) * 3600 + int(m.group(2)) * 60) if m else None
+
+
+def parse_start_time(text: str | None, *, now: datetime | None = None) -> str | None:
+    """'Dec  6 23:33:57 2026' -> '2026-12-06T23:33:57-05:00': LSF prints the submit host's
+    local time, and the offset from UTC that host has at that time is added. None for '-' or
+    anything else. Without a year in LSF's output it is this year, or last year when that
+    would put the start in the future."""
+    words = (text or "").split()
+    if words and len(words[-1]) == 1 and words[-1].isalpha():
+        words.pop()  # a flag such as "L" or "E"
+    now = now or datetime.now()
+    for fmt in _START_TIME_FORMATS:
+        try:
+            if "%Y" in fmt:
+                t = datetime.strptime(" ".join(words), fmt)
+            else:
+                # The year goes in before parsing: Feb 29 does not parse without one.
+                t = datetime.strptime(f"{' '.join(words)} {now.year}", fmt + " %Y")
+                if t > now + timedelta(days=1):
+                    t = t.replace(year=now.year - 1)
+        except ValueError:
+            continue
+        return t.astimezone().isoformat(timespec="seconds")
+    return None
+
+
+def parse_pend_reason(text: str | None) -> str | None:
+    """Why a job waits, as LSF words it: 'Job slot limit reached: 5 hosts;' -> the same
+    without the closing ';'. None for '-' or nothing."""
+    reason = (text or "").strip().rstrip(";").strip()
+    return reason if reason and reason != "-" else None
+
+
+def _split_reasons(stat: str, tail: str) -> tuple[str, str]:
+    """The end of a bjobs row, "<pend_reason>|<exit_reason>", as its two fields. A job is
+    never waiting and ended at once, so one of the two is always "-": for a pending job the
+    last "|" is the divide, whatever the pending reason holds. For any other job LSF still
+    prints an old pending reason, which is not used; its exit reason starts at "|TERM_"."""
+    if stat == "PEND":
+        return tail.rpartition("|")[0], "-"
+    _, found, rest = tail.partition("|TERM_")
+    if found:
+        return "-", "TERM_" + rest
+    return "-", tail.rpartition("|")[2]
 
 
 _SUMMARY_FIELDS = {
@@ -136,6 +197,18 @@ class BjobsRow:
     run_time_s: float | None = None
     mem_limit_mb: float | None = None
     exit_reason: str | None = None  # why LSF ended the job, in LSF's words; None if it did not
+    pend_reason: str | None = None  # why the job waits, in LSF's words; None unless it is PEND
+    pend_time_s: float | None = None  # how long the job has waited, or waited before it started
+    start_time: str | None = None  # when it started, ISO 8601, the submit host's local time
+    time_left_s: float | None = None  # what is left of its walltime; None unless it is RUN
+
+    def timing(self) -> dict[str, str | float | None]:
+        return {
+            "pend_reason": self.pend_reason,
+            "pend_time_s": self.pend_time_s,
+            "start_time": self.start_time,
+            "time_left_s": self.time_left_s,
+        }
 
     def usage(self) -> dict[str, float | None]:
         return {
@@ -215,11 +288,17 @@ class LsfRunner:
         cp = self._exec(self.cfg.bjobs, args)
         rows: list[BjobsRow] = []
         for line in cp.stdout.splitlines():
-            parts = line.rstrip("\n").split("|", len(BJOBS_FIELDS) - 1)
-            if len(parts) != len(BJOBS_FIELDS) or not parts[0].isdigit():
+            parts = line.rstrip("\n").split("|", len(BJOBS_FIELDS) - 2)
+            if (
+                len(parts) != len(BJOBS_FIELDS) - 1
+                or not parts[0].isdigit()
+                or "|" not in parts[-1]
+            ):
                 continue
             jobid, jobindex, stat, exit_code, queue, exec_host, job_name = parts[:7]
-            cpu_used, max_mem, avg_mem, run_time, memlimit, exit_reason = parts[7:]
+            cpu_used, max_mem, avg_mem, run_time, memlimit = parts[7:12]
+            pend_time, start_time, time_left = parts[12:15]
+            pend_reason, exit_reason = _split_reasons(stat, parts[15])
             reason = _EXIT_REASON_RE.match(exit_reason.strip())
             rows.append(
                 BjobsRow(
@@ -230,6 +309,12 @@ class LsfRunner:
                     run_time_s=parse_seconds(run_time),
                     mem_limit_mb=parse_mb(memlimit),
                     exit_reason=reason.group(1) if reason else None,
+                    # LSF keeps printing a pending reason and a time left for a job that
+                    # has moved on; each is passed on only in the state it belongs to.
+                    pend_reason=parse_pend_reason(pend_reason) if stat == "PEND" else None,
+                    pend_time_s=float(pend_time) if pend_time.strip().isdigit() else None,
+                    start_time=parse_start_time(start_time),
+                    time_left_s=parse_time_left(time_left) if stat == "RUN" else None,
                     job_id=jobid,
                     stat=stat,
                     exit_code=int(exit_code) if exit_code.isdigit() else None,

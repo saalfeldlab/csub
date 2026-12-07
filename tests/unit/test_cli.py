@@ -1,5 +1,6 @@
 import io
 import json
+import re
 
 import pytest
 
@@ -210,10 +211,12 @@ def test_status_table_and_empty():
     lines = out.splitlines()
     assert rc == 0 and lines[0].split() == [
         "JOBID", "STATE", "EXIT", "REASON", "QUEUE", "HOST",
-        "CPU", "RUNTIME", "MAXMEM", "MEMLIM", "NAME",
+        "WAITED", "CPU", "RUNTIME", "LEFT", "MAXMEM", "MEMLIM", "NAME",
     ]  # fmt: skip
-    assert lines[1].split() == ["1", "RUN", "-", "-", "short", "h1", "-", "-", "-", "-", "a"]
-    killed = ["2", "EXIT", "130", "TERM_MEMLIMIT", "-", "-", "-", "-", "-", "-", "b"]
+    assert lines[1].split() == [
+        "1", "RUN", "-", "-", "short", "h1", "-", "-", "-", "-", "-", "-", "a",
+    ]  # fmt: skip
+    killed = ["2", "EXIT", "130", "TERM_MEMLIMIT", "-", "-", "-", "-", "-", "-", "-", "-", "b"]
     assert lines[2].split() == killed
     assert c.calls[-1] == ("status", ["1", "2"])
     c.statuses = [
@@ -225,13 +228,55 @@ def test_status_table_and_empty():
     ]  # fmt: skip
     lines = run(c, "status")[1].splitlines()
     assert lines[1].split() == [
-        "3", "DONE", "0", "-", "short", "h1", "0:18:51", "62s", "6.8G", "15.0G", "c",
+        "3", "DONE", "0", "-", "short", "h1", "-", "0:18:51", "62s", "-", "6.8G", "15.0G", "c",
     ]  # fmt: skip
-    assert lines[2].split() == ["4", "RUN", "-", "-", "-", "-", "0.7s", "33s", "311M", "-", "d"]
+    assert lines[2].split() == [
+        "4", "RUN", "-", "-", "-", "-", "-", "0.7s", "33s", "-", "311M", "-", "d",
+    ]  # fmt: skip
     c.statuses = []
     assert run(c, "status")[1] == "no jobs\n" and c.calls[-1] == ("status", None)
     c.statuses = [JobStatus("1", "RUN")]
     assert json.loads(run(c, "--json", "status")[1])[0]["state"] == "RUN"
+
+
+def test_status_table_waiting_and_running():
+    # REASON is the start of LSF's sentence for a job that waits, up to its details and cut to
+    # a fixed width; WAITED and LEFT are how long it has waited and what its walltime has left.
+    c = FakeClient()
+    long = "Affinity resource requirement cannot be met because there are not enough units"
+    c.statuses = [
+        JobStatus(
+            "1", "PEND", queue="gpu_l4", name="a", pend_time_s=6497.0,
+            pend_reason="Job slot limit reached: 5 hosts",
+        ),
+        JobStatus(
+            "2", "PEND", name="b", pend_time_s=12.0,
+            pend_reason="Resource limit defined on queue has been reached (Resource: slots)",
+        ),
+        JobStatus("3", "PEND", name="c", pend_reason=long + ": 2 hosts"),
+        JobStatus(
+            "4", "RUN", name="d", pend_time_s=690.0, run_time_s=33.0, time_left_s=570960.0,
+            start_time="2026-11-29T14:21:47-05:00",
+        ),
+    ]  # fmt: skip
+    lines = run(c, "status")[1].splitlines()
+    cells = [re.split(r"\s{2,}", line) for line in lines]
+    assert cells[1] == [
+        "1", "PEND", "-", "Job slot limit reached", "gpu_l4", "-",
+        "1:48:17", "-", "-", "-", "-", "-", "a",
+    ]  # fmt: skip
+    assert cells[2][3] == "Resource limit defined on queue has been reached"
+    assert cells[2][6] == "12s"
+    assert cells[3][3] == "Affinity resource requirement cannot be met b..."
+    assert len(cells[3][3]) == 48
+    assert cells[4][3] == "-" and cells[4][6] == "0:11:30" and cells[4][9] == "158:36:00"
+    # --json has the whole sentence and the start time
+    data = json.loads(run(c, "--json", "status")[1])
+    assert data[0]["pend_reason"] == "Job slot limit reached: 5 hosts"
+    assert data[2]["pend_reason"] == long + ": 2 hosts"
+    assert (
+        data[3]["start_time"] == "2026-11-29T14:21:47-05:00" and data[3]["time_left_s"] == 570960.0
+    )
 
 
 def test_wait_exit_codes():

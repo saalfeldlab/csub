@@ -664,6 +664,16 @@ class JobStatus:
     nodes: dict[str, Any] | None = None
     # LSF's reported reason for ending the job, or None if no reason is available.
     exit_reason: str | None = None
+    # While the job waits (PEND): LSF's reason, in its words. None in every other state.
+    pend_reason: str | None = None
+    # How long the job has waited so far, or waited before it started. None once bjobs has
+    # forgotten the job.
+    pend_time_s: float | None = None
+    # When the job started: ISO 8601, the submit host's local time with its offset from UTC.
+    # None until it starts.
+    start_time: str | None = None
+    # While the job runs (RUN): what is left of its walltime. None in every other state.
+    time_left_s: float | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> JobStatus:
