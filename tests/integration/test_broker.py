@@ -494,13 +494,13 @@ def test_array_status_after_lsf_forgot(broker, submit, broker_env, monkeypatch):
     assert e["max_mem_mb"] == 12.0 and e["cpu_time_s"] == 1.0 and e["mem_limit_mb"] == 15360.0
 
 
-def test_array_reason_of_an_element_that_saved_no_exit_code(broker, submit, broker_env, job_dir):
+def test_array_reason_of_an_element_that_saved_no_exit_code(broker, submit, broker_env, tmp_home):
     jid = submit(["sleep", "60"], array=2)["job_id"]
     broker.wait(jid, states=("RUN",))
     broker.ok({"protocol": 1, "op": "kill", "job_ids": [jid]})
     broker.wait(jid, states=("EXIT",))
     for index in (1, 2):  # as if LSF had killed each element before it could save its code
-        (job_dir(jid) / str(index) / "exit_code").unlink(missing_ok=True)
+        (tmp_home / ".csub" / "jobs" / jid / str(index) / "exit_code").unlink(missing_ok=True)
     broker.env = {**broker_env, "CSUB_FAKE_LSF_CLEAN_PERIOD_S": "0"}  # bjobs no longer lists it
     e = broker.status(jid)[jid]
     assert e["state"] == "UNKNOWN" and e["array"]["counts"] == {"UNKNOWN": 2}
