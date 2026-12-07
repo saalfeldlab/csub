@@ -5,6 +5,7 @@ import os
 import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 
 import pytest
 
@@ -392,6 +393,39 @@ def test_status_reports_usage(broker, submit, broker_env):
     assert e["mem_limit_mb"] == 15360.0 and e["run_time_s"] is not None
 
 
+def test_status_reports_why_a_job_waits_and_its_times(broker, submit, broker_env):
+    a = submit(["sleep", "30"], walltime_min=10)["job_id"]
+    e = broker.wait(a, states=("RUN",))
+    b = submit(["true"], depends_on=[a])["job_id"]  # stays PEND behind a
+    # a job that runs: no reason to wait (LSF still prints its last one), when it started,
+    # how long it waited before that, and what is left of its 10 minutes
+    assert e["pend_reason"] is None
+    assert e["pend_time_s"] is not None and e["pend_time_s"] >= 0
+    started = datetime.fromisoformat(e["start_time"])
+    assert started.utcoffset() is not None  # the time says which timezone it is in
+    assert abs(started.timestamp() - time.time()) < 120
+    assert 8 * 60 <= e["time_left_s"] <= 10 * 60
+    # a job that waits: LSF's reason without its closing ";", and nothing yet for the rest
+    p = broker.status(b)[b]
+    assert p["state"] == "PEND"
+    assert p["pend_reason"] == "New job is waiting for scheduling"
+    assert p["pend_time_s"] is not None
+    assert p["start_time"] is None and p["time_left_s"] is None
+    # a job that has ended keeps when it started and how long it waited, and nothing else
+    broker.ok({"protocol": 1, "op": "kill", "job_ids": [a]})
+    e = broker.wait(a)
+    assert e["pend_reason"] is None and e["time_left_s"] is None
+    assert e["start_time"] is not None and e["pend_time_s"] is not None
+    broker.ok({"protocol": 1, "op": "kill", "job_ids": [b]})
+
+    # once bjobs has forgotten the job, so are its times
+    broker.env = {**broker_env, "CSUB_FAKE_LSF_CLEAN_PERIOD_S": "0"}
+    e = broker.status(a)[a]
+    assert e["source"] in ("exit_code", "record")
+    assert e["pend_reason"] is None and e["pend_time_s"] is None
+    assert e["start_time"] is None and e["time_left_s"] is None
+
+
 def test_status_reports_why_lsf_ended_a_job(broker, submit, broker_env):
     jid = submit(["sleep", "30"])["job_id"]
     broker.wait(jid, states=("RUN",))
@@ -492,11 +526,17 @@ def test_array_concurrency_and_kill(broker, submit, fake_lsf):
     )
     assert e["state"] == "RUN" and e["exit_code"] is None
     assert e["array"]["counts"] == {"RUN": 2, "PEND": 2}  # no more than array_concurrent
+    # the array's reason to wait is that of its first waiting element; its start is that of
+    # the first element to start, and it has no time left of its own
+    assert e["pend_reason"] == "New job is waiting for scheduling"
+    assert e["start_time"] is not None and e["pend_time_s"] is not None
+    assert e["time_left_s"] is None
 
     k = broker.ok({"protocol": 1, "op": "kill", "job_ids": [jid]})
     assert k["killed"] == [jid] and k["already_finished"] == []
     e = broker.wait(jid, states=("EXIT",))
     assert e["array"]["counts"] == {"EXIT": 4} and e["array"]["failed"] == [1, 2, 3, 4]
+    assert e["pend_reason"] is None  # nothing waits any more
     k = broker.ok({"protocol": 1, "op": "kill", "job_ids": [jid]})
     assert k["killed"] == [] and k["already_finished"] == [jid]
 

@@ -95,6 +95,16 @@ than it was given), `TERM_RUNLIMIT` (it ran past its walltime), `TERM_OWNER` (it
 full line, as LSF words it, is `exit_reason` with `--json` and in the Python and MCP results, from
 the same two places as the figures. It is empty for a job that finished or failed by itself.
 
+For a job that waits, `REASON` is the start of LSF's reason why ("Job slot limit reached",
+"Job dependency condition not satisfied"), `WAITED` is how long it has been pending, and for a
+job that runs `LEFT` is what remains of its walltime. With `--json` and in the Python and MCP
+results these are `pend_reason` (LSF's whole sentence, only while the job is pending),
+`pend_time_s` (also how long a job waited before it started), `time_left_s` (only while the job
+runs) and `start_time` (ISO 8601, the submit host's local time with its offset from UTC, such
+as `2026-12-06T23:33:57-05:00`). They come from `bjobs` only:
+once LSF no longer lists a job they are empty. An array job reports the reason of its first
+waiting element, the longest wait and the earliest start, and no time left.
+
 Exit codes: 0 ok, 1 job failed, 2 invalid request, 3 policy violation, 4 transport error,
 5 LSF error, 6 not found, 7 broker misconfigured, 124 timeout.
 

@@ -276,12 +276,32 @@ def _fmt_mb(mb: float | None) -> str:
     return f"{mb / 1024:.1f}G" if mb >= 1024 else f"{mb:.0f}M"
 
 
+PEND_REASON_SHOWN = 48
+
+
+def _fmt_reason(e) -> str:
+    """The REASON column: LSF's code for an ended job, the start of its sentence for a waiting
+    one. The table shows the sentence up to its details ("Job slot limit reached" of "Job
+    slot limit reached: 5 hosts"), cut to a fixed width; --json has all of it."""
+    if reason := getattr(e, "exit_reason", None):
+        return reason.partition(":")[0]
+    if reason := getattr(e, "pend_reason", None):
+        short = re.split(r"[:(;]", reason, maxsplit=1)[0].strip() or reason
+        if len(short) > PEND_REASON_SHOWN:
+            short = short[: PEND_REASON_SHOWN - 3].rstrip() + "..."
+        return short
+    return "-"
+
+
 def format_status_table(entries) -> str:
-    # REASON: LSF's code for why it ended the job (TERM_MEMLIMIT), "-" if it did not.
+    # REASON: LSF's code for why it ended the job (TERM_MEMLIMIT), or the start of its reason
+    # why the job waits; "-" for a job that runs or ended by itself.
+    # WAITED: how long the job has been pending, or was before it started. LEFT: what is left
+    # of a running job's walltime.
     # MAXMEM/MEMLIM: the most memory the job used, and what it was given.
     rows = [
         ("JOBID", "STATE", "EXIT", "REASON", "QUEUE", "HOST",
-         "CPU", "RUNTIME", "MAXMEM", "MEMLIM", "NAME"),
+         "WAITED", "CPU", "RUNTIME", "LEFT", "MAXMEM", "MEMLIM", "NAME"),
     ]  # fmt: skip
     for e in entries:
         state = e.state
@@ -296,11 +316,13 @@ def format_status_table(entries) -> str:
                 e.job_id,
                 state,
                 "-" if e.exit_code is None else str(e.exit_code),
-                (getattr(e, "exit_reason", None) or "-").partition(":")[0],
+                _fmt_reason(e),
                 e.queue or "-",
                 e.exec_host or "-",
+                _fmt_seconds(getattr(e, "pend_time_s", None)),
                 _fmt_seconds(getattr(e, "cpu_time_s", None)),
                 _fmt_seconds(getattr(e, "run_time_s", None)),
+                _fmt_seconds(getattr(e, "time_left_s", None)),
                 _fmt_mb(getattr(e, "max_mem_mb", None)),
                 _fmt_mb(getattr(e, "mem_limit_mb", None)),
                 e.name or "-",
