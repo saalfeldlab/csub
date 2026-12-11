@@ -504,8 +504,9 @@ def check_parent(job: ResolvedJob, parent: Parent) -> None:
         if m.mode == "rw" and pm.mode != "rw":
             raise _policy(f"mount {m.path} is read-only in the parent job")
     for h in job.allow_hosts:
-        # same rule as the sandbox proxy: an entry covers itself and its subdomains
-        if not any(h == p or h.endswith("." + p) for p in parent.allow_hosts):
+        # same rule as the sandbox proxy: a plain entry covers only itself, "*.d" covers every
+        # host (or narrower pattern) under d
+        if not any(h == p or (p.startswith("*.") and h.endswith(p[1:])) for p in parent.allow_hosts):
             raise _policy(f"host {h} is not allowed in the parent job")
     if parent.image is not None and job.image != parent.image:
         raise _policy(f"image {job.image!r}: child jobs use the parent's image {parent.image!r}")

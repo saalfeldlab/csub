@@ -324,7 +324,8 @@ class JobSpec:
                 _list(d["allow_hosts"], f"{where}.allow_hosts", max_len=LIMITS["max_hosts"])
             ):
                 h = _str(h, f"{where}.allow_hosts[{i}]", min_len=1).strip().lower()
-                if not HOSTNAME_RE.match(h):
+                # "*.example.org" is every host under example.org (not example.org itself)
+                if not HOSTNAME_RE.match(h[2:] if h.startswith("*.") else h):
                     raise ProtocolError(f"{where}.allow_hosts[{i}]: not a hostname: {h!r}")
                 if h not in hosts:
                     hosts.append(h)
@@ -819,7 +820,8 @@ JOBSPEC_SCHEMA: dict[str, Any] = {
         "allow_hosts": {
             "description": (
                 "Hostnames the job may reach over HTTP(S). Default: no network at all. "
-                "Must be a subset of the policy's allowed hosts (see csub_probe)."
+                "A name means exactly that host; '*.example.org' means every host under "
+                "example.org. Must be a subset of the policy's allowed hosts (see csub_probe)."
             ),
             "type": "array",
             "items": {"type": "string"},
