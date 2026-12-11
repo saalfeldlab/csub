@@ -162,7 +162,7 @@ def test_child_jobs_stay_inside_the_parent(
     from tests.integration.conftest import Broker
     from tests.support.policyfile import write_policy
 
-    parent = submit(["sleep", "30"], allow_hosts=["pypi.org", "lab.janelia.org"])
+    parent = submit(["sleep", "30"], allow_hosts=["pypi.org", "*.lab.janelia.org"])
     other = submit(["sleep", "30"], session="othersess")["job_id"]
     child = Broker(broker.cmd + ["--parent", parent["broker_job_dir"]], broker.env)
     sub = project_dir / "sub"
@@ -186,7 +186,7 @@ def test_child_jobs_stay_inside_the_parent(
         return {"protocol": 1, "op": "submit", "job": job}
 
     probe = child.ok({"protocol": 1, "op": "probe"})
-    assert probe["allowed_hosts"] == ["lab.janelia.org", "pypi.org"]
+    assert probe["allowed_hosts"] == ["*.lab.janelia.org", "pypi.org"]
     assert probe["allowed_images"] == [parent["image"]]
     assert probe["allowed_roots"] == [str(project_dir), str(roots.nrs)]
     assert probe["readonly_roots"] == [str(roots.nrs)]
@@ -208,6 +208,11 @@ def test_child_jobs_stay_inside_the_parent(
     assert "read-only in the parent" in child.error(upgraded, pv)["message"]
     assert (
         "not allowed in the parent" in child.error(req(allow_hosts=["github.com"]), pv)["message"]
+    )
+    # the parent's pattern covers hosts under lab.janelia.org, not lab.janelia.org itself
+    assert (
+        "not allowed in the parent"
+        in child.error(req(allow_hosts=["lab.janelia.org"]), pv)["message"]
     )
     assert "parent's image" in child.error(req(image="ghcr.io/test/other-x:1"), pv)["message"]
     assert "parent's session" in child.error(req(session="othersess"), pv)["message"]

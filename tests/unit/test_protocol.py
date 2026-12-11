@@ -34,6 +34,11 @@ def test_roundtrip_defaults():
     assert again == spec
 
 
+def test_host_pattern_means_every_host_under_a_domain():
+    spec = JobSpec.from_dict(minimal(allow_hosts=["*.Example.org", "example.org"]))
+    assert spec.allow_hosts == ("*.example.org", "example.org")
+
+
 def test_full_roundtrip():
     d = minimal(
         cwd="/g/lab/p/",
@@ -84,6 +89,11 @@ def test_full_roundtrip():
         ({"env": {"A": 1}}, "expected string"),
         ({"allow_hosts": ["not a host"]}, "not a hostname"),
         ({"allow_hosts": ["http://x.org"]}, "not a hostname"),
+        ({"allow_hosts": ["*"]}, "not a hostname"),
+        ({"allow_hosts": ["*."]}, "not a hostname"),
+        ({"allow_hosts": ["*example.org"]}, "not a hostname"),
+        ({"allow_hosts": ["a.*.example.org"]}, "not a hostname"),
+        ({"allow_hosts": ["**.example.org"]}, "not a hostname"),
         ({"depends_on": ["12[3]"]}, "element of an array job"),
         ({"depends_on": ["abc"]}, "not a job id"),
         ({"depends_on": [{"job_id": "1", "when": "later"}]}, "when"),

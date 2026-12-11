@@ -154,7 +154,7 @@ Policy rejections come back as tool errors, so the agent can fix its request.
 | `queue`        | optional for CPU jobs, required for GPU jobs                       |
 | `image`        | container image; must be allowed by the policy; ignored when the policy uses bwrap |
 | `env`          | environment variables; names must be allowed by the policy         |
-| `allow_hosts`  | hosts the job may reach over HTTP(S); default none                 |
+| `allow_hosts`  | hosts the job may reach over HTTP(S); default none. A name is that host only; `*.example.org` is every host under it |
 | `scratch`      | private node-local scratch directory as `TMPDIR`                   |
 | `agent`        | run an agent harness in the job, e.g. `claude`; see `[agents]` in the policy |
 | `depends_on`   | job ids, or `{job_id, when}` with `when` = `done`, `ended`, `exit` |
@@ -290,7 +290,9 @@ allowed_images = ["ghcr.io/example/*:*"]
 allowed_roots  = ["/data/lab"]            # mounts must be below these; $HOME is always refused
 sandbox        = "podman"                 # or "bwrap" (no image, no rootless podman; GPU jobs need sandbox-run.sh --gpu)
 readonly_roots = ["/data/lab/raw"]        # forced read-only
-allowed_hosts  = ["pypi.org", "files.pythonhosted.org"]  # globs allowed; "*" also crosses dots
+allowed_hosts  = ["pypi.org", "files.pythonhosted.org"]  # globs allowed; "*" also crosses dots.
+                                          # A plain name admits only that host; a job gets
+                                          # subdomains only by asking for "*.example.org".
 env_allow      = ["OMP_NUM_THREADS"]
 lsf_extra_allow = []                      # bsub flags jobs may add, e.g. ["-R", "-sp"] or
                                           # ["-R select\\[\\w+\\]"] (flag, then a regex for its value)

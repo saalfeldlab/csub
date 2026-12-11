@@ -312,6 +312,36 @@ def test_hosts(make_spec, policy, ctx):
     reject(
         "policy_violation", "host janelia.org", make_spec(allow_hosts=["janelia.org"]), policy, ctx
     )
+    # A job's pattern is admitted when the policy's glob covers it; the job's '*' is literal
+    # text to fnmatch, so a pattern cannot be wider than the policy entry it matches.
+    assert resolve(make_spec(allow_hosts=["*.janelia.org"]), policy, ctx).allow_hosts == (
+        "*.janelia.org",
+    )
+    assert resolve(make_spec(allow_hosts=["*.lab.janelia.org"]), policy, ctx).allow_hosts == (
+        "*.lab.janelia.org",
+    )
+    reject("policy_violation", "is not permitted", make_spec(allow_hosts=["*.org"]), policy, ctx)
+    reject(
+        "policy_violation", "is not permitted", make_spec(allow_hosts=["*.pypi.org"]), policy, ctx
+    )
+
+
+def test_check_parent_hosts_are_exact(make_spec, policy, ctx):
+    """Same rule as the proxy in exact mode: a plain entry is only itself, '*.d' is every host
+    under d. A child cannot widen its parent through either."""
+    from csub.broker.resolve import Parent, check_parent
+
+    job = resolve(make_spec(allow_hosts=["pypi.org"]), policy, ctx)
+    parent = Parent(
+        session=None, image=None, mounts=job.mounts, allow_hosts=("pypi.org", "*.janelia.org")
+    )
+    for ok in [("pypi.org",), ("a.janelia.org",), ("a.b.janelia.org",), ("*.janelia.org",),
+               ("*.a.janelia.org",)]:
+        check_parent(replace(job, allow_hosts=ok), parent)
+    for bad in [("files.pypi.org",), ("janelia.org",), ("*.pypi.org",), ("*.org",),
+                ("notjanelia.org",)]:
+        with pytest.raises(CsubError, match="not allowed in the parent"):
+            check_parent(replace(job, allow_hosts=bad), parent)
 
 
 def test_control_characters_in_paths_are_refused(make_spec, project_dir):
