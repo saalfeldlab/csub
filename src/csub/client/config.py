@@ -27,7 +27,7 @@ class ClientConfig:
     ssh_host: str = DEFAULT_SSH_HOST
     ssh_port: int = 22
     ssh_user: str | None = None
-    ssh_key: str = "~/.ssh/csub_ed25519"
+    ssh_key: str = "~/.ssh/csub_rsa4096"
     ssh_opts: tuple[str, ...] = ()
     broker_cmd: str = "csub-broker"
     socket: str | None = None
@@ -141,6 +141,8 @@ def load_client_config(
             values["wait_max_poll_s"] = float(values["wait_max_poll_s"])
         except (TypeError, ValueError):
             raise ConfigError("wait_max_poll_s: not a number") from None
+    if "ssh_key" in values and not (isinstance(values["ssh_key"], str) and values["ssh_key"]):
+        raise ConfigError("ssh_key: must be a non-empty string")  # else -i is dropped
     if "ssh_opts" in values:
         v = values["ssh_opts"]
         values["ssh_opts"] = tuple(shlex.split(v)) if isinstance(v, str) else tuple(v)

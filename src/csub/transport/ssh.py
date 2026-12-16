@@ -59,7 +59,11 @@ class SshTransport:
             # failing proxy exits 255 with no message; this variant shows it.
             argv += ["-v", "-o", "ControlMaster=no"]
         if self.key:
-            argv += ["-i", self.key, "-o", "IdentitiesOnly=yes"]
+            # This key is tried first. IdentitiesOnly still admits ~/.ssh/config IdentityFile
+            # entries, and agent-held copies of those are tried before file keys, so without
+            # IdentityAgent=none an ordinary login key would win. (The option also unsets
+            # SSH_AUTH_SOCK for ProxyJump hops; see INSTALL.md 4.2.)
+            argv += ["-i", self.key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
         argv += [
             "-o", "BatchMode=yes",
             "-o", "ControlMaster=auto",
@@ -107,6 +111,13 @@ class SshTransport:
         return f"{head} Diagnostic probe failed: {tail}"
 
     def call(self, request: dict[str, Any]) -> dict[str, Any]:
+        if self.key and not os.path.exists(self.key):
+            # ssh would warn and then offer the default identities, reaching the submit host
+            # with a key that has no forced command.
+            raise TransportError(
+                f"ssh key {self.key} not found: set CSUB_SSH_KEY or ssh_key in client.toml, or "
+                "create the key (INSTALL.md 4.2)"
+            )
         os.makedirs(self.control_dir, mode=0o700, exist_ok=True)
         try:
             cp = subprocess.run(

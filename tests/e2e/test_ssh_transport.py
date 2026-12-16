@@ -30,6 +30,13 @@ pytestmark = [pytest.mark.e2e, pytest.mark.integration]
 SSHD = shutil.which("sshd") or ("/usr/sbin/sshd" if os.path.exists("/usr/sbin/sshd") else None)
 pytestmark.append(pytest.mark.skipif(SSHD is None, reason="sshd not installed"))
 
+# INSTALL.md's second key type, for OpenSSH 10.6 or newer on both ends
+MLDSA = "ssh-mldsa44-ed25519"
+HAVE_MLDSA = (
+    bool(shutil.which("ssh"))
+    and MLDSA in subprocess.run(["ssh", "-Q", "key"], capture_output=True, text=True).stdout.split()
+)
+
 
 def free_port() -> int:
     with socket.socket() as s:
@@ -49,7 +56,9 @@ class Sshd:
 
 
 @pytest.fixture
-def sshd(broker_cmd, broker_env, tmp_home):
+def sshd(request, broker_cmd, broker_env, tmp_home):
+    """An sshd whose only authorized key is the csub key; ``request.param`` picks its type."""
+    key_args = getattr(request, "param", ["-t", "rsa", "-b", "4096"])
     base = Path(
         tempfile.mkdtemp(prefix="csub-e2e-")
     )  # short path: ControlPath has a 108-byte limit
@@ -59,7 +68,7 @@ def sshd(broker_cmd, broker_env, tmp_home):
             check=True,
         )
         subprocess.run(
-            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(base / "client_key")],
+            ["ssh-keygen", "-q", *key_args, "-N", "", "-f", str(base / "client_key")],
             check=True,
         )
         pubkey = (base / "client_key.pub").read_text().strip()
@@ -161,6 +170,12 @@ def test_submit_over_ssh(ssh_client, project_dir, fake_lsf, sshd):
     # ControlMaster: the first call left a control socket behind for the next ones
     assert any(p.name.startswith("cm-") for p in (sshd.base / "cm").iterdir())
     assert [s.job_id for s in ssh_client.status()] == [r.job_id]
+
+
+@pytest.mark.skipif(not HAVE_MLDSA, reason=f"ssh -Q key does not list {MLDSA}")
+@pytest.mark.parametrize("sshd", [["-t", "mldsa44-ed25519"]], indirect=True)
+def test_mldsa44_ed25519_client_key(ssh_transport):
+    ssh_transport.call({"protocol": 1, "op": "probe"})  # the sshd's only authorized key
 
 
 def test_forced_command_ignores_requested_command(ssh_transport, sshd):

@@ -158,22 +158,88 @@ bound.
 ### 4.2 ssh access to the broker
 
 The client runs `csub-broker` on the submit host over ssh, with a key that can run nothing else.
-This is the client's default transport. Set it up on the machine where the agent runs:
+This is the client's default transport.
+
+- **First installation on this machine:** follow "Which key type", "Create the key", "Install
+  the key" and "Check".
+- **You already have a csub key on this machine** (for example `~/.ssh/csub_ed25519`): stop
+  every `csub relay`, every `csub-mcp` server and every agent that uses csub on this machine and
+  on every machine that shares its home directory, then follow all steps, including "Replace an
+  old key". The client's default key path changed from `~/.ssh/csub_ed25519` to
+  `~/.ssh/csub_rsa4096`; a configuration that relied on the default stops with "ssh key … not
+  found" until you do this or set `ssh_key` to the old file.
+
+#### Which key type
+
+Earlier versions of these instructions created an Ed25519 key. The NSA Cybersecurity Advisory
+"Immediate Actions to Push Toward Post-Quantum" (PP-26-4956, December 2026) names EdDSA, of
+which Ed25519 is one, among its examples of algorithms not approved in CNSA 1.0 or CNSA 2.0, and
+names the CNSA 1.0 algorithms, among them RSA with at least 3072 bits for signatures, as a
+possible interim solution for systems that cannot yet move to CNSA 2.0. It does not say that
+Ed25519 is broken. csub switches as a precaution:
+
+| OpenSSH 10.6 or newer on both machines | Key type                                                  | Key file                      |
+| -------------------------------------- | --------------------------------------------------------- | ----------------------------- |
+| no                                     | RSA, 4096 bits                                            | `~/.ssh/csub_rsa4096`         |
+| yes                                    | ML-DSA-44 + Ed25519, the post-quantum key type of OpenSSH | `~/.ssh/csub_mldsa44_ed25519` |
+
+Of the two, only RSA with at least 3072 bits is a CNSA 1.0 algorithm. ML-DSA-44 is not a CNSA
+algorithm (CNSA 2.0 names ML-DSA-87, which OpenSSH 10.6 does not offer), and the hybrid key still
+contains Ed25519.
+
+Check both machines, and every machine that shares this home directory. Each command prints
+`ssh-mldsa44-ed25519` if the key type is available and nothing if it is not:
 
 ```sh
-ssh-keygen -t ed25519 -N "" -f ~/.ssh/csub_ed25519 -C csub
-scp ~/.ssh/csub_ed25519.pub submit.example.org:csub_ed25519.pub
-ssh submit.example.org 'echo "restrict,command=\"$HOME/.local/bin/csub-broker\" $(cat csub_ed25519.pub)" >> ~/.ssh/authorized_keys && rm csub_ed25519.pub'
+ssh -Q key | grep -x ssh-mldsa44-ed25519
+ssh submit.example.org 'ssh -Q key' | grep -x ssh-mldsa44-ed25519
+```
+
+The second command asks the submit host's `ssh` program; "Check" confirms what its server accepts.
+
+#### Create the key
+
+Run one of the two blocks on the machine where the agent runs. The key has no passphrase because
+csub runs `ssh` without a terminal.
+
+```sh
+# RSA, 4096 bits
+KEY=~/.ssh/csub_rsa4096
+ssh-keygen -t rsa -b 4096 -N "" -f "$KEY" -C csub
+```
+
+```sh
+# ML-DSA-44 + Ed25519
+KEY=~/.ssh/csub_mldsa44_ed25519
+ssh-keygen -t mldsa44-ed25519 -N "" -f "$KEY" -C csub
+```
+
+#### Install the key
+
+Run in the same shell. The two `submit.example.org` commands use your ordinary login.
+
+```sh
+scp "${KEY:?}.pub" submit.example.org:csub_key.pub &&
+ssh submit.example.org 'mkdir -p -m 700 ~/.ssh && k=$(cat csub_key.pub) && printf "\n%s\n" "restrict,command=\"$HOME/.local/bin/csub-broker\" $k" >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && rm csub_key.pub'
+```
+
+First installation, write the client configuration:
+
+```sh
 mkdir -p ~/.config/csub
-cat > ~/.config/csub/client.toml <<'EOF'
+ssh-keygen -lf "${KEY:?}" && cat > ~/.config/csub/client.toml <<EOF
 ssh_host = "submit.example.org"
-ssh_key  = "~/.ssh/csub_ed25519"
+ssh_key  = "~/.ssh/$(basename "$KEY")"
 EOF
 ```
 
-If this machine does not share your home directory with the submit host, install the client,
-from the repository or the wheel as in step 1 (Python 3.10 or newer for MCP; drop `[mcp]` for
-the CLI alone):
+Existing installation: set `ssh_key` in `~/.config/csub/client.toml` to the new key file, adding
+the line if it is missing, and change it in your shell startup file too if that sets
+`CSUB_SSH_KEY`.
+
+First installation, if this machine does not share your home directory with the submit host:
+install the client, from the repository or the wheel as in step 1 (Python 3.10 or newer for MCP;
+drop `[mcp]` for the CLI alone):
 
 ```sh
 git clone https://github.com/saalfeldlab/csub ~/csub
@@ -181,9 +247,66 @@ python3 -m pip install --user "$HOME/csub[mcp]"
 # or: python3 -m pip install --user "csub-0.1.0-py3-none-any.whl[mcp]"
 ```
 
-Check the connection with `csub probe`.
+#### Check
+
+The first command uses the new key and no existing connection; it prints the broker's answer,
+JSON with `"ok": true`. If it prints `Permission denied` or `command not found`, the key is not
+installed with the forced command: repeat "Install the key". For an ML-DSA-44 + Ed25519 key,
+`Permission denied` can also mean that the submit host's ssh server is older than 10.6: create
+an RSA key instead. If your `client.toml` sets `ssh_user`, `ssh_port` or `ssh_opts`, add `-l`,
+`-p` and those options to the first command. The second command checks the client configuration
+and prints the broker's queues and limits. csub keeps an ssh connection open for 2 minutes after
+a call and reuses it, so on an existing installation the second command may still use the old
+key until that connection has closed.
+
+csub runs `ssh` with `IdentityAgent=none`, and recent OpenSSH passes that on to a `ProxyJump` or
+`ProxyCommand` hop. A jump host that needs your agent must get its own `IdentityFile`, or an
+explicit `IdentityAgent /path/to/socket`, in its `Host` stanza of `~/.ssh/config`.
+
+```sh
+echo '{"protocol":1,"op":"probe"}' | ssh -T -o ControlPath=none -o BatchMode=yes -i "${KEY:?}" -o IdentitiesOnly=yes -o IdentityAgent=none submit.example.org
+csub probe
+```
 
 The MCP server is `{"mcpServers": {"csub": {"command": "csub-mcp"}}}`.
+
+#### Replace an old key
+
+Do this after "Check" succeeded. `OLD` is the old key file; adjust it if yours has another name.
+The third command prints the lines that will be removed: one or more, each beginning with
+`restrict,command=`. If a line does not, `OLD` is wrong; stop. The shell refuses to run the
+remote commands if `OLD_KEY` is empty, because an empty pattern would match every line.
+
+```sh
+OLD=~/.ssh/csub_ed25519
+OLD_KEY=; read -r _ OLD_KEY _ < "$OLD.pub"
+ssh submit.example.org "grep -F '${OLD_KEY:?}' ~/.ssh/authorized_keys"
+ssh submit.example.org "cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.before-csub-key-change && grep -vF '${OLD_KEY:?}' ~/.ssh/authorized_keys.before-csub-key-change > ~/.ssh/authorized_keys"
+ssh submit.example.org "grep -cF '${OLD_KEY:?}' ~/.ssh/authorized_keys"
+```
+
+The last command prints `0`: the submit host no longer accepts the old key. If csub fails from
+now on, restore the backup:
+
+```sh
+ssh submit.example.org 'cp -p ~/.ssh/authorized_keys.before-csub-key-change ~/.ssh/authorized_keys'
+```
+
+Otherwise delete the old key and the backup copy:
+
+```sh
+rm "${OLD:?}" "$OLD.pub"
+ssh submit.example.org 'rm ~/.ssh/authorized_keys.before-csub-key-change'
+```
+
+Start `csub relay`, the `csub-mcp` servers and the agents again. If a container was given the
+old key file, give it the new one and delete the old copy.
+
+Repeat these steps on every machine that does not share your home directory with the submit
+host; machines that share it share the csub key and the client configuration.
+
+To move from RSA to ML-DSA-44 + Ed25519 later, follow the same steps with
+`OLD=~/.ssh/csub_rsa4096`.
 
 #### Without the cluster filesystem
 
