@@ -369,9 +369,9 @@ Environment variables, or the same keys in `~/.config/csub/client.toml`.
 | `CSUB_SOCKET`     | broker or relay socket for the `unix` transport                                       |
 | `CSUB_SSH_HOST`   | submit host                                                                           |
 | `CSUB_SSH_USER`   | user on the submit host                                                               |
-| `CSUB_SSH_KEY`    | private key (default `~/.ssh/csub_ed25519`)                                           |
+| `CSUB_SSH_KEY`    | private key (default `~/.ssh/csub_rsa4096`)                                           |
 | `CSUB_SSH_PORT`   | port (default 22)                                                                     |
-| `CSUB_SSH_OPTS`   | extra `ssh` options                                                                   |
+| `CSUB_SSH_OPTS`   | extra `ssh` options; csub always sets `IdentitiesOnly=yes` and `IdentityAgent=none`, so a `ProxyJump` host that needs your agent must get `IdentityFile` or `IdentityAgent` in `~/.ssh/config` |
 | `CSUB_MOUNTS`     | the sandbox's mounts, or without a sandbox the directories jobs may use, e.g. `/data/lab/project:rw,/data/ref:ro` |
 | `CSUB_SESSION`    | session name (default: derived from the mounts)                                       |
 | `CSUB_IMAGE`      | default image for jobs                                                                |

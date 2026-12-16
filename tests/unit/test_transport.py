@@ -107,11 +107,25 @@ def test_ssh_argv(tmp_path):
     )
     argv = t.argv
     assert argv[:4] == ["ssh", "-T", "-p", "2200"]
-    assert argv[argv.index("-i") + 1] == os.path.expanduser("~/k")
+    i = argv.index("-i")
+    assert argv[i : i + 6] == [
+        "-i",
+        os.path.expanduser("~/k"),
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "IdentityAgent=none",
+    ]
     assert f"ControlPath={tmp_path}/cm/cm-%C" in argv and "-vv" in argv and "Foo=bar" in argv
     assert argv[-3:] == ["u", "h", "csub-broker"] and argv[argv.index("-l") + 1] == "u"
     t = SshTransport("h")
     assert "-l" not in t.argv and "-i" not in t.argv
+
+
+def test_ssh_missing_key_file_is_refused(tmp_path):
+    t = SshTransport("h", key=str(tmp_path / "nokey"), control_dir=str(tmp_path / "cm"))
+    with pytest.raises(TransportError, match="nokey not found"):
+        t.call({"protocol": 1, "op": "probe"})
 
 
 def test_ssh_silent_failure_is_diagnosed(tmp_path, monkeypatch):
