@@ -46,6 +46,9 @@ def test_file_errors(tmp_path):
     (p / "client.toml").write_text("[broken\n")
     with pytest.raises(ConfigError, match="invalid TOML"):
         load_client_config({}, home=str(tmp_path))
+    (p / "client.toml").write_text('ssh_key = ""\n')
+    with pytest.raises(ConfigError, match="ssh_key"):
+        load_client_config({}, home=str(tmp_path))
 
 
 def test_env_validation(tmp_path):
@@ -105,4 +108,4 @@ def test_make_transport():
         and "BatchMode=yes" in argv
         and "ControlMaster=auto" in argv
     )
-    assert argv[argv.index("-i") + 1].endswith("/.ssh/csub_ed25519")
+    assert argv[argv.index("-i") + 1].endswith("/.ssh/csub_rsa4096")
