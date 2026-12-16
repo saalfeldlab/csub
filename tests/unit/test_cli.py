@@ -201,15 +201,20 @@ def test_status_table_and_empty():
     c = FakeClient()
     c.statuses = [
         JobStatus("1", "RUN", queue="short", exec_host="h1", name="a"),
-        JobStatus("2", "EXIT", exit_code=130, name="b"),
-    ]
+        JobStatus(
+            "2", "EXIT", exit_code=130, name="b",
+            exit_reason="TERM_MEMLIMIT: job killed after reaching LSF memory usage limit",
+        ),
+    ]  # fmt: skip
     rc, out, _ = run(c, "status", "1", "2")
     lines = out.splitlines()
     assert rc == 0 and lines[0].split() == [
-        "JOBID", "STATE", "EXIT", "QUEUE", "HOST", "CPU", "RUNTIME", "MAXMEM", "MEMLIM", "NAME",
+        "JOBID", "STATE", "EXIT", "REASON", "QUEUE", "HOST",
+        "CPU", "RUNTIME", "MAXMEM", "MEMLIM", "NAME",
     ]  # fmt: skip
-    assert lines[1].split() == ["1", "RUN", "-", "short", "h1", "-", "-", "-", "-", "a"]
-    assert lines[2].split() == ["2", "EXIT", "130", "-", "-", "-", "-", "-", "-", "b"]
+    assert lines[1].split() == ["1", "RUN", "-", "-", "short", "h1", "-", "-", "-", "-", "a"]
+    killed = ["2", "EXIT", "130", "TERM_MEMLIMIT", "-", "-", "-", "-", "-", "-", "b"]
+    assert lines[2].split() == killed
     assert c.calls[-1] == ("status", ["1", "2"])
     c.statuses = [
         JobStatus(
@@ -220,9 +225,9 @@ def test_status_table_and_empty():
     ]  # fmt: skip
     lines = run(c, "status")[1].splitlines()
     assert lines[1].split() == [
-        "3", "DONE", "0", "short", "h1", "0:18:51", "62s", "6.8G", "15.0G", "c",
+        "3", "DONE", "0", "-", "short", "h1", "0:18:51", "62s", "6.8G", "15.0G", "c",
     ]  # fmt: skip
-    assert lines[2].split() == ["4", "RUN", "-", "-", "-", "0.7s", "33s", "311M", "-", "d"]
+    assert lines[2].split() == ["4", "RUN", "-", "-", "-", "-", "0.7s", "33s", "311M", "-", "d"]
     c.statuses = []
     assert run(c, "status")[1] == "no jobs\n" and c.calls[-1] == ("status", None)
     c.statuses = [JobStatus("1", "RUN")]
@@ -240,10 +245,14 @@ def test_wait_exit_codes():
         elapsed_s=0,
     )
     assert run(c, "wait", "1", "2")[0] == 1
+    late = "TERM_RUNLIMIT: job killed after reaching LSF run time limit"
     c.wait_result = WaitResult(
-        jobs=[WaitEntry(JobStatus("2", "EXIT", exit_code=140))], timed_out=False, elapsed_s=0
+        jobs=[WaitEntry(JobStatus("2", "EXIT", exit_code=140, exit_reason=late))],
+        timed_out=False,
+        elapsed_s=0,
     )
-    assert run(c, "wait", "2")[0] == 1
+    rc, out, _ = run(c, "wait", "2")
+    assert rc == 1 and out == f"Job 2: EXIT (exit 140)\nLSF ended it: {late}\n"
     c.wait_result = WaitResult(
         jobs=[WaitEntry(JobStatus("1", "RUN"))], timed_out=True, elapsed_s=10
     )

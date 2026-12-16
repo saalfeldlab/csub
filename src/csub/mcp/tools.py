@@ -116,7 +116,10 @@ TOOLS: dict[str, ToolDef] = {
             "States of jobs (PEND, RUN, DONE, EXIT with exit_code, SUSP, UNKNOWN). Omit job_ids "
             "for every job of this session. Prefer csub_wait over polling this. Each entry also "
             "says what the job used: cpu_time_s, run_time_s, max_mem_mb, avg_mem_mb, and "
-            "mem_limit_mb (what it was given). Use them to size the next job. For an array job "
+            "mem_limit_mb (what it was given). Use them to size the next job. exit_reason is LSF's "
+            "own reason when LSF ended the job (TERM_MEMLIMIT: more memory than it was given; "
+            "TERM_RUNLIMIT: past its walltime; TERM_OWNER: killed), null when the job ended by "
+            "itself. For an array job "
             "max_mem_mb and run_time_s are the highest of any element and cpu_time_s is the total.",
             STATUS_ARGS_SCHEMA,
             _status,

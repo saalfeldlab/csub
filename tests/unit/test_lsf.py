@@ -72,10 +72,10 @@ def test_bsub_timeout_and_missing():
 
 def test_bjobs_rows():
     out = (
-        "1|0|RUN|-|short|4*h01:4*h02|csub-a|-|311 Mbytes|213 Mbytes|20 second(s)|15 G\n"
-        "2|0|EXIT|3|gpu_l4|h03|csub-b|1131.1 second(s)|6.8 Gbytes|3.5 Gbytes|62 second(s)|-\n"
-        "3|0|DONE|-|local|h04|-|0.7 second(s)|311 Mbytes|227 Mbytes|33 second(s)|15 G\n"
-        "4|0|PSUSP|-|local|-|x|-|-|-|0 second(s)|720 G\nJOBID junk\n"
+        "1|0|RUN|-|short|4*h01:4*h02|csub-a|-|311 Mbytes|213 Mbytes|20 second(s)|15 G|-\n"
+        "2|0|EXIT|3|gpu_l4|h03|csub-b|1131.1 second(s)|6.8 Gbytes|3.5 Gbytes|62 second(s)|-|-\n"
+        "3|0|DONE|-|local|h04|-|0.7 second(s)|311 Mbytes|227 Mbytes|33 second(s)|15 G|-\n"
+        "4|0|PSUSP|-|local|-|x|-|-|-|0 second(s)|720 G|-\nJOBID junk\n"
     )
     lsf, r = runner((0, out, ""))
     rows = lsf.bjobs("/csub/u/s", ["1", "2"])
@@ -83,7 +83,7 @@ def test_bjobs_rows():
     assert argv[:4] == ["/x/bjobs", "-a", "-noheader", "-o"]
     assert argv[4] == (
         "jobid jobindex stat exit_code queue exec_host job_name "
-        'cpu_used max_mem avg_mem run_time memlimit delimiter="|"'
+        'cpu_used max_mem avg_mem run_time memlimit exit_reason delimiter="|"'
     )
     assert argv[5:] == ["-g", "/csub/u/s", "1", "2"]
     assert [(x.job_id, x.state, x.exit_code) for x in rows] == [
@@ -131,9 +131,10 @@ def test_bkill_parsing():
 
 def test_bjobs_usage():
     out = (
-        "1|0|RUN|-|short|h01|a|-|311 Mbytes|213 Mbytes|20 second(s)|15 G\n"
-        "2|0|EXIT|3|gpu_l4|h03|b|1131.1 second(s)|6.8 Gbytes|3.5 Gbytes|62 second(s)|-\n"
-        "3|0|PEND|-|local|-|c|-|-|-|0 second(s)|720 G\n"
+        "1|0|RUN|-|short|h01|a|-|311 Mbytes|213 Mbytes|20 second(s)|15 G|-\n"
+        "2|0|EXIT|130|gpu_l4|h03|b|1131.1 second(s)|6.8 Gbytes|3.5 Gbytes|62 second(s)|-"
+        "|TERM_MEMLIMIT: job killed after reaching LSF memory usage limit\n"
+        "3|0|PEND|-|local|-|c|-|-|-|0 second(s)|720 G|-\n"
     )
     lsf, _ = runner((0, out, ""))
     running, failed, pending = lsf.bjobs("/g")
@@ -148,6 +149,9 @@ def test_bjobs_usage():
     assert failed.run_time_s == 62.0 and failed.mem_limit_mb is None
     assert pending.max_mem_mb is None and pending.run_time_s == 0.0
     assert pending.mem_limit_mb == 720 * 1024
+    # why LSF ended a job is LSF's own line; a job LSF did not end has none
+    assert failed.exit_reason == "TERM_MEMLIMIT: job killed after reaching LSF memory usage limit"
+    assert running.exit_reason is None and pending.exit_reason is None
 
 
 def test_parse_amounts():
@@ -203,12 +207,39 @@ def test_parse_usage_summary():
     assert parse_usage_summary(killed) == nothing
 
 
+def test_parse_exit_reason():
+    from csub.broker.lsf import parse_exit_reason
+
+    killed = LSF_OUT.replace(
+        "Successfully completed.",
+        "TERM_MEMLIMIT: job killed after reaching LSF memory usage limit.\n"
+        "Exited with exit code 130.",
+    )
+    assert parse_exit_reason(killed) == (
+        "TERM_MEMLIMIT: job killed after reaching LSF memory usage limit"
+    )
+    # a job that ended by itself has no reason, whatever it printed or was called
+    assert parse_exit_reason(LSF_OUT) is None
+    assert (
+        parse_exit_reason(LSF_OUT.replace("Successfully completed.", "Exited with exit code 3."))
+        is None
+    )
+    printed = LSF_OUT.replace(
+        "inside ok", "TERM_OWNER: job killed by owner.\nExited with exit code 1."
+    )
+    assert parse_exit_reason(printed) is None
+    assert parse_exit_reason("") is None
+    assert (
+        parse_exit_reason("TERM_OWNER: job killed by owner.\nExited with exit code 130.\n") is None
+    )
+
+
 def test_bjobs_array_elements():
     # Every element of an array is a row with the array's job id and its own index.
     out = (
-        "7|1|DONE|-|short|h01|csub-a[1]|-|-|-|0 second(s)|15 G\n"
-        "7|2|EXIT|3|short|h02|csub-a[2]|-|-|-|0 second(s)|15 G\n"
-        "7|3|PEND|-|short|-|csub-a[3]|-|-|-|0 second(s)|15 G\n"
+        "7|1|DONE|-|short|h01|csub-a[1]|-|-|-|0 second(s)|15 G|-\n"
+        "7|2|EXIT|3|short|h02|csub-a[2]|-|-|-|0 second(s)|15 G|-\n"
+        "7|3|PEND|-|short|-|csub-a[3]|-|-|-|0 second(s)|15 G|-\n"
     )
     lsf, _ = runner((0, out, ""))
     rows = lsf.bjobs("/g", ["7"])
