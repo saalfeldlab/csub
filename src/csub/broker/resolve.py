@@ -506,7 +506,8 @@ def check_parent(job: ResolvedJob, parent: Parent) -> None:
     for h in job.allow_hosts:
         # same rule as the sandbox proxy: a plain entry covers only itself, "*.d" covers every
         # host (or narrower pattern) under d
-        if not any(h == p or (p.startswith("*.") and h.endswith(p[1:])) for p in parent.allow_hosts):
+        allowed = parent.allow_hosts
+        if not any(h == p or (p.startswith("*.") and h.endswith(p[1:])) for p in allowed):
             raise _policy(f"host {h} is not allowed in the parent job")
     if parent.image is not None and job.image != parent.image:
         raise _policy(f"image {job.image!r}: child jobs use the parent's image {parent.image!r}")

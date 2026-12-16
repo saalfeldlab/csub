@@ -335,11 +335,21 @@ def test_check_parent_hosts_are_exact(make_spec, policy, ctx):
     parent = Parent(
         session=None, image=None, mounts=job.mounts, allow_hosts=("pypi.org", "*.janelia.org")
     )
-    for ok in [("pypi.org",), ("a.janelia.org",), ("a.b.janelia.org",), ("*.janelia.org",),
-               ("*.a.janelia.org",)]:
+    for ok in [
+        ("pypi.org",),
+        ("a.janelia.org",),
+        ("a.b.janelia.org",),
+        ("*.janelia.org",),
+        ("*.a.janelia.org",),
+    ]:
         check_parent(replace(job, allow_hosts=ok), parent)
-    for bad in [("files.pypi.org",), ("janelia.org",), ("*.pypi.org",), ("*.org",),
-                ("notjanelia.org",)]:
+    for bad in [
+        ("files.pypi.org",),
+        ("janelia.org",),
+        ("*.pypi.org",),
+        ("*.org",),
+        ("notjanelia.org",),
+    ]:
         with pytest.raises(CsubError, match="not allowed in the parent"):
             check_parent(replace(job, allow_hosts=bad), parent)
 
