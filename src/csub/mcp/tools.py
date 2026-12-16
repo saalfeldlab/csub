@@ -119,7 +119,9 @@ TOOLS: dict[str, ToolDef] = {
             "mem_limit_mb (what it was given). Use them to size the next job. exit_reason is LSF's "
             "own reason when LSF ended the job (TERM_MEMLIMIT: more memory than it was given; "
             "TERM_RUNLIMIT: past its walltime; TERM_OWNER: killed), null when the job ended by "
-            "itself. For an array job "
+            "itself. pend_reason is LSF's reason why a PEND job waits, pend_time_s how long a job "
+            "has waited (or waited before it started), start_time when it started, and "
+            "time_left_s what is left of a RUN job's walltime. For an array job "
             "max_mem_mb and run_time_s are the highest of any element and cpu_time_s is the total.",
             STATUS_ARGS_SCHEMA,
             _status,

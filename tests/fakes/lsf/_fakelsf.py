@@ -48,6 +48,9 @@ TERM_REASONS = {
     "TERM_OWNER": "TERM_OWNER: job killed by owner",
     "TERM_RUNLIMIT": "TERM_RUNLIMIT: job killed after reaching LSF run time limit",
 }
+# What the fake gives as the reason a job waits. A job of the fake waits only until the
+# dispatcher gets to it (or for a dependency), so the wording stands for all of them.
+PEND_REASON = "New job is waiting for scheduling;"
 FIELD_WIDTHS = {
     "jobid": 7,
     "jobindex": 8,
@@ -555,6 +558,21 @@ def _field(job: dict, name: str) -> str:
         return f"{15 * job['slots']} G"
     if name == "exit_reason":
         return TERM_REASONS.get(job.get("term_reason"), "-")
+    # As LSF prints them: seconds waited; the start with seconds and year (LSB_DISPLAY_YEAR);
+    # hours and minutes left of the run limit, with LSF's "L". LSF goes on printing a pending
+    # reason after the job has started and a time left after it has ended, and so does the fake.
+    if name == "pend_time":
+        return str(int((job["start_time"] or time.time()) - job["submit_time"]))
+    if name == "start_time":
+        t = job["start_time"]
+        return time.strftime("%b %e %H:%M:%S %Y", time.localtime(t)) if started else "-"
+    if name == "time_left":
+        if not started or not job.get("walltime_min"):
+            return "-"
+        left = job["walltime_min"] * 60 - ((job["end_time"] or time.time()) - job["start_time"])
+        return f"{int(max(left, 0) // 3600)}:{int(max(left, 0) % 3600 // 60)} L"
+    if name == "pend_reason":
+        return PEND_REASON
     raise ValueError(f"bjobs: unknown field {name}")
 
 

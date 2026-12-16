@@ -6,6 +6,7 @@ import json
 import os
 import time
 from dataclasses import dataclass
+from datetime import datetime
 
 import csub
 from csub import __version__
@@ -170,6 +171,11 @@ def _array_entry(rec: JobRecord | None, rows: list, ctx: BrokerContext, job_id: 
     of any element, the CPU time of all of them together, and the memory each was given. There
     is no average memory for an array.
 
+    An array with elements that wait reports one ``pend_reason``: LSF's reason for the
+    lowest-numbered element that is pending. ``pend_time_s`` is the longest any element has
+    waited and ``start_time`` when the first one started. There is no ``time_left_s`` for an
+    array: every element has its own walltime.
+
     An array that has ended reports one ``exit_reason``: LSF's reason for the lowest-numbered
     element that LSF ended. It is None when LSF ended none of them. LSF can kill an element
     before it saves an exit code: once bjobs no longer lists it, that element counts as
@@ -183,6 +189,9 @@ def _array_entry(rec: JobRecord | None, rows: list, ctx: BrokerContext, job_id: 
     worst = 0
     used: list[dict] = []
     exit_reason: str | None = None
+    pend_reason: str | None = None
+    waited: list[float] = []
+    started: list[str] = []
     queue = rec.queue if rec else None
     size = rec.array_size if rec else max(by_index)
     for i in range(1, size + 1):
@@ -196,6 +205,11 @@ def _array_entry(rec: JobRecord | None, rows: list, ctx: BrokerContext, job_id: 
             queue = row.queue or queue
             used.append(row.usage())
             exit_reason = exit_reason or row.exit_reason
+            pend_reason = pend_reason or row.pend_reason
+            if row.pend_time_s is not None:
+                waited.append(row.pend_time_s)
+            if row.start_time is not None:
+                started.append(row.start_time)
         else:
             code = ctx.state.read_exit_code(job_id, i)
             state = "UNKNOWN" if code is None else ("DONE" if code == 0 else "EXIT")
@@ -221,6 +235,10 @@ def _array_entry(rec: JobRecord | None, rows: list, ctx: BrokerContext, job_id: 
         "state": state,
         "exit_code": exit_code,
         "exit_reason": exit_reason if state in ("EXIT", "UNKNOWN") else None,
+        "pend_reason": pend_reason,
+        "pend_time_s": max(waited) if waited else None,
+        "start_time": min(started, key=datetime.fromisoformat) if started else None,
+        "time_left_s": None,
         "queue": queue,
         "exec_host": None,
         # bjobs names an element "<job name>[<index>]"
@@ -289,6 +307,7 @@ def _status_entry(rec: JobRecord | None, row, ctx: BrokerContext, job_id: str) -
         source = "bjobs"
         queue, exec_host = row.queue, row.exec_host
         usage = row.usage()
+        timing = row.timing()
     else:
         exit_code = ctx.state.read_exit_code(job_id)
         if exit_code is None:
@@ -297,6 +316,8 @@ def _status_entry(rec: JobRecord | None, row, ctx: BrokerContext, job_id: str) -
             state, source = ("DONE" if exit_code == 0 else "EXIT"), "exit_code"
         queue = rec.queue if rec else None
         exec_host = None
+        # bjobs has forgotten the job, and with it when it waited and started.
+        timing = dict.fromkeys(("pend_reason", "pend_time_s", "start_time", "time_left_s"))
         # bjobs has forgotten the job: LSF's own summary in the job's output file remains.
         lsf_out = ctx.state.read_lsf_out(job_id)
         usage = parse_usage_summary(lsf_out)
@@ -331,6 +352,7 @@ def _status_entry(rec: JobRecord | None, row, ctx: BrokerContext, job_id: str) -
         "session": rec.session if rec else None,
         "source": source,
         **usage,
+        **timing,
     }
 
 
