@@ -157,3 +157,12 @@ attachments/
 
 # pixi
 .pixi/
+pixi.lock
+
+# environment
+.claude*
+.claude/
+.env*
+.devcontainer/
+.mcp.json
+CLAUDE.md
