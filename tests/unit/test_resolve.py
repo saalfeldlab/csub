@@ -304,8 +304,9 @@ def test_hosts(make_spec, policy, ctx):
         policy,
         ctx,
     )
-    # Pinned fnmatch semantics: '*' crosses dots (the sandbox proxy admits subdomains anyway),
-    # and '*.janelia.org' does not admit the bare domain.
+    # Pinned fnmatch semantics for policy globs: '*' crosses dots, so a policy entry
+    # '*.janelia.org' admits a.b.janelia.org, and it does not admit the bare domain. (A plain
+    # host in a request or in the parent check means exactly that host; see check_parent.)
     assert resolve(make_spec(allow_hosts=["a.b.janelia.org"]), policy, ctx).allow_hosts == (
         "a.b.janelia.org",
     )

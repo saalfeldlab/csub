@@ -359,7 +359,12 @@ def test_probe():
 def test_probe_table_fits_long_queue_names():
     c = FakeClient()
     result = c.probe()
-    result.queues["gpu_rtx6000_parallel"] = {"gpu": True, "mem_per_slot_mb": 15360}
+    result.queues["gpu_rtx6000_parallel"] = {
+        "gpu": True,
+        "mem_per_slot_mb": 15360,
+        "node_slots": 128,
+        "node_gpus": 8,
+    }
     c.probe = lambda: result
     lines = run(c, "probe")[1].splitlines()
     head = next(ln for ln in lines if ln.startswith("QUEUE"))
@@ -367,6 +372,10 @@ def test_probe_table_fits_long_queue_names():
         row = next(ln for ln in lines if ln.startswith(name))
         gpu = row.split()[1]
         assert gpu in ("yes", "-") and row.index(gpu, len(name)) == head.index("GPU")
+    # the NODE column marks queues that take only multi-node jobs: slots x GPUs of one node
+    assert head.endswith("NODE")
+    assert next(ln for ln in lines if ln.startswith("short")).endswith(" -")
+    assert next(ln for ln in lines if ln.startswith("gpu_rtx6000_parallel")).endswith("128x8")
 
 
 def test_version_and_help():

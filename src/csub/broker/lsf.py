@@ -1,8 +1,9 @@
 """Run and parse LSF's command line tools. Standard library only.
 
 Everything LSF-specific about *output formats* lives here so the rest of the broker deals
-in plain data. All commands are run through a bash wrapper that sources the LSF profile
-first (a forced SSH command has no login environment).
+in plain data. When the policy names an LSF profile (the default does), commands run through a
+bash wrapper that sources it first (a forced SSH command has no login environment); with an
+empty ``profile`` the tool is executed directly.
 """
 
 from __future__ import annotations

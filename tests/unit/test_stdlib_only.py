@@ -28,10 +28,14 @@ import sys
 before = set(sys.modules)
 for m in %r:
     __import__(m)
+# tomli stands in for tomllib below 3.11 (declared in pyproject.toml); not stdlib, but allowed.
+allowed = {"tomli"} if sys.version_info < (3, 11) else set()
 extra = sorted(
     name.split(".")[0]
     for name in set(sys.modules) - before
-    if not name.startswith("csub") and name.split(".")[0] not in sys.stdlib_module_names
+    if not name.startswith("csub")
+    and name.split(".")[0] not in sys.stdlib_module_names
+    and name.split(".")[0] not in allowed
 )
 print(",".join(extra))
 """

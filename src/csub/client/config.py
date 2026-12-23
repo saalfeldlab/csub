@@ -1,4 +1,8 @@
-"""Client configuration: CSUB_* environment > ~/.config/csub/client.toml > defaults."""
+"""Client configuration: CSUB_* environment > client.toml > defaults.
+
+The file is $CSUB_CONFIG if set, else $XDG_CONFIG_HOME/csub/client.toml, else
+~/.config/csub/client.toml.
+"""
 
 from __future__ import annotations
 
@@ -12,7 +16,6 @@ from typing import Any
 from csub.protocol import CsubError, Mount, ProtocolError
 from csub.transport import LocalTransport, SshTransport, Transport, UnixTransport
 
-DEFAULT_SSH_HOST = "submit.int.janelia.org"
 TRANSPORTS = ("ssh", "local", "unix")
 
 
@@ -24,7 +27,7 @@ class ConfigError(CsubError):
 @dataclass(frozen=True)
 class ClientConfig:
     transport: str = "ssh"
-    ssh_host: str = DEFAULT_SSH_HOST
+    ssh_host: str | None = None  # no site default: cluster facts are policy, not code
     ssh_port: int = 22
     ssh_user: str | None = None
     ssh_key: str = "~/.ssh/csub_rsa4096"
@@ -98,7 +101,9 @@ def load_client_config(
 ) -> ClientConfig:
     env = os.environ if environ is None else environ
     home = home or env.get("HOME") or os.path.expanduser("~")
-    path = path or os.path.join(home, ".config", "csub", "client.toml")
+    if not path:
+        config_home = env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+        path = env.get("CSUB_CONFIG") or os.path.join(config_home, "csub", "client.toml")
     values: dict[str, Any] = {}
     source = "defaults"
 
@@ -157,6 +162,8 @@ def load_client_config(
 
 def make_transport(cfg: ClientConfig) -> Transport:
     if cfg.transport == "ssh":
+        if not cfg.ssh_host:
+            raise ConfigError("CSUB_SSH_HOST is required for the ssh transport")
         return SshTransport(
             cfg.ssh_host,
             user=cfg.ssh_user,

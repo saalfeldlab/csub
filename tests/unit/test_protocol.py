@@ -247,6 +247,8 @@ def test_array_fields():
     assert JobSpec.from_dict(d) == spec
     plain = JobSpec.from_dict({"command": ["true"]})
     assert plain.array is None and "array" not in plain.to_dict()
+    # unset optional fields stay off the wire, so an older broker does not see unknown keys
+    assert not {"agent", "array_concurrent", "nodes", "gpu_mem_gb"} & set(plain.to_dict())
     for bad, match in (
         ({"array": 0}, "array: must be >= 1"),
         ({"array": "3"}, "array: expected integer"),

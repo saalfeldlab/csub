@@ -10,7 +10,7 @@ Wrapper-stage exit codes (so ``exit_code`` tells them apart from the command's):
   93  the per-job broker did not create its socket, or the job record never appeared
   94  could not write the script body (shell mode)
   95  could not cd into the job's cwd
-  96  could not create the in-sandbox job dir / HOME
+  96  could not create the in-sandbox job dir / HOME, or write the injected csub launcher
   97  could not create the broker-owned job dir
   98  could not create the scratch dir
 
@@ -21,8 +21,9 @@ runs on the first node, outside any sandbox, and starts ``worker.sh`` once on ev
   91  LSF gave the job a different number of nodes than it asked for, or no head address/port
   92  worker.sh never appeared (the broker writes it next to the job record)
 
-A job ended by a signal records the conventional code instead: 130 (INT), 141 (USR2, LSF's
-walltime warning), 143 (TERM, ``bkill`` and the walltime kill). ``exit_code`` is written only
+A job ended by a signal records the conventional code instead: 130 (INT), 141 (USR2), 143
+(TERM), whichever arrives first; ``bkill`` sends INT first (130) and walltime expiry USR2
+first (141). ``exit_code`` is written only
 once the sandbox was actually launched; a wrapper-stage failure before that leaves no file.
 """
 

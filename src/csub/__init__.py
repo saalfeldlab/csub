@@ -7,8 +7,9 @@ Python API::
     csub.wait([r.job_id])
     print(csub.logs(r.job_id).stdout)
 
-Everything except :mod:`csub.mcp` is standard-library only so the broker can run on the
-submit host's system Python and the API can be imported inside any job.
+Everything except :mod:`csub.mcp` is standard-library only (plus ``tomli`` on Python < 3.11,
+for the TOML policy and client config) so the broker can run on the submit host's system
+Python and the API can be imported inside any job.
 """
 
 __version__ = "0.1.0"
