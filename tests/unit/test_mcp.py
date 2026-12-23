@@ -143,14 +143,17 @@ def test_argument_validation_and_errors():
         bad_type = await session.call_tool("csub_submit", {"command": ["x"], "cpus": "4"})
         unknown = await session.call_tool("csub_submit", {"command": ["x"], "bogus": 1})
         no_ids = await session.call_tool("csub_kill", {})
+        both = await session.call_tool("csub_kill", {"job_ids": ["1"], "all": True})
         fake.error = CsubError("policy_violation", "too expensive")
         policy = await session.call_tool("csub_submit", {"command": ["x"]})
-        return bad_type, unknown, no_ids, policy
+        return bad_type, unknown, no_ids, both, policy
 
-    bad_type, unknown, no_ids, policy = run_session(fake, scenario)
+    bad_type, unknown, no_ids, both, policy = run_session(fake, scenario)
     assert bad_type.is_error and "cpus" in bad_type.content[0].text
     assert unknown.is_error and "bogus" in unknown.content[0].text
     assert no_ids.is_error and no_ids.structured_content["error"]["code"] == "invalid_request"
+    assert both.is_error and both.structured_content["error"]["code"] == "invalid_request"
+    assert ("kill", ["1"]) not in fake.calls
     assert policy.is_error and policy.structured_content["error"] == {
         "code": "policy_violation",
         "message": "too expensive",

@@ -39,8 +39,9 @@ git clone https://github.com/JaneliaScientificComputingSystems/agentic-sandbox \
     ~/.local/share/csub/agentic-sandbox
 ```
 
-This installs `~/.local/bin/csub` and `~/.local/bin/csub-broker`. The broker finds
-agentic-sandbox at this path, the default of the policy key `sandbox_scripts_dir`.
+This installs `~/.local/bin/csub`, `~/.local/bin/csub-broker` and `~/.local/bin/csub-mcp`
+(the last runs only with the `mcp` extra, see 4.3). The broker finds agentic-sandbox at this
+path, the default of the policy key `sandbox_scripts_dir`.
 
 ## 2. Write the policy
 
@@ -80,7 +81,8 @@ slots_per_gpu = 8
 gpu_price_usd_per_hour = 0.5
 
 [lsf]
-profile = "/etc/profile.d/lsf.sh"   # the file that sets up LSF in a login shell; "" if none
+profile = "/etc/profile.d/lsf.sh"   # the file that sets up LSF in a login shell; "" if none.
+                                    # Default /etc/profile.d/profile.lsf.sh; it must be readable
 EOF
 chmod 600 ~/.config/csub/broker.toml
 ```
@@ -91,7 +93,7 @@ Check it:
 echo '{"protocol":1,"op":"probe"}' | ~/.local/bin/csub-broker
 ```
 
-The answer contains `"ok":true`. Otherwise it names the policy line that is wrong. The
+The answer contains `"ok":true`. Otherwise it names the policy key that is wrong. The
 [policy section of the README](../README.md#policy) lists optional keys, such as `sandbox`,
 `readonly_roots`, `project`, `norc` and `umask`.
 
@@ -107,9 +109,12 @@ cd /data/lab/project
 `smoke.sh` is in the repository's `deploy/` directory; if you installed the wheel, copy it from
 the checkout you built it in.
 
-It runs a CPU job, a GPU job, a nested submission and two requests that must be rejected. The
-GPU job uses the policy's GPU queue with the shortest walltime limit; set
-`CSUB_SMOKE_GPU_QUEUE` to pick another.
+It runs a CPU job, a GPU job, a nested submission and three requests that must be rejected. The
+GPU job uses the policy's single-node GPU queue with the shortest walltime limit; set
+`CSUB_SMOKE_GPU_QUEUE` to pick another. To run it from off the cluster over ssh (4.2), where
+the current directory does not exist on the submit host, set both `CSUB_MOUNTS` and
+`CSUB_SMOKE_CWD` to a cluster directory under an allowed root; the jobs' output then stays on
+the cluster and `csub wait` shows no tail.
 
 ## 4. Connect the agent
 
@@ -228,7 +233,7 @@ First installation, write the client configuration:
 ```sh
 mkdir -p ~/.config/csub
 ssh-keygen -lf "${KEY:?}" && cat > ~/.config/csub/client.toml <<EOF
-ssh_host = "submit.example.org"
+ssh_host = "submit.example.org"   # required: the client has no default host
 ssh_key  = "~/.ssh/$(basename "$KEY")"
 EOF
 ```
@@ -374,12 +379,18 @@ Choose one:
 Run one of these, and stop it when the session ends:
 
 ```bash
-~/.local/bin/csub-broker --serve "$D/sock" &   # where bsub works
+# where bsub works; the envelope confines jobs to the sandbox's own mounts and hosts
+~/.local/bin/csub-broker --serve "$D/sock" --envelope-mount "$PWD:rw" &
 ~/.local/bin/csub relay "$D/sock" &            # elsewhere, with the ssh setup from 4.2
 ```
 
+Give the broker every mount of the sandbox as `--envelope-mount PATH[:ro|rw]` and every
+`--allow` host you pass to the sandbox as `--envelope-host HOST` (see 4.1). Without them the
+policy is the only bound, and the agent may request any mount under `allowed_roots`.
+
 `csub relay` forwards each request unchanged to the broker on the submit host, which does all
-checks. The ssh key stays in `~/.ssh`, outside the sandbox. If the container runtime cannot pass
+checks; it cannot add an envelope, so a relayed sandbox is bounded by the policy alone. The ssh
+key stays in `~/.ssh`, outside the sandbox. If the container runtime cannot pass
 a host Unix socket in (for example when containers run in a VM, as with Docker Desktop on
 macOS), give the container the key from 4.2 and network access to port 22 on the submit host
 instead.

@@ -389,6 +389,8 @@ def op_kill(req: Request, ctx: BrokerContext) -> dict:
             by_session.setdefault(rec.session, []).append(jid)
         for session, ids in by_session.items():
             result = ctx.lsf.bkill(_session_group(ctx, session), ids)
+            # bkill's "not_found" (LSF has forgotten the job) counts as finished: these ids
+            # all have a record of ours, so the job existed and has since ended.
             for jid in ids:
                 (killed if result.get(jid) == "killed" else finished).append(jid)
     else:

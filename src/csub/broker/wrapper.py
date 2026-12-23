@@ -10,7 +10,7 @@ Wrapper-stage exit codes (so ``exit_code`` tells them apart from the command's):
   93  the per-job broker did not create its socket, or the job record never appeared
   94  could not write the script body (shell mode)
   95  could not cd into the job's cwd
-  96  could not create the in-sandbox job dir / HOME
+  96  could not create the in-sandbox job dir / HOME, or write the injected csub launcher
   97  could not create the broker-owned job dir
   98  could not create the scratch dir
 

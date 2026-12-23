@@ -432,7 +432,6 @@ class JobSpec:
             "mem_mb": self.mem_mb,
             "gpus": self.gpus,
             "scratch": self.scratch,
-            "agent": self.agent,
             "env": dict(self.env),
             "allow_hosts": list(self.allow_hosts),
             "depends_on": [x.to_dict() for x in self.depends_on],
@@ -447,10 +446,13 @@ class JobSpec:
             "queue",
             "image",
             "session",
+            "agent",
             "array",
             "array_concurrent",
             "nodes",
         ):
+            # Optional fields are left out when unset, so a client that knows a newer field
+            # still talks to a broker that does not (the broker refuses unknown keys).
             value = getattr(self, key)
             if value is not None:
                 out[key] = value
@@ -622,6 +624,7 @@ class SubmitResult:
     session: str = ""
     cwd: str = ""
     job_dir: str = ""
+    broker_job_dir: str = ""  # the broker's record of the job (<state_dir>/jobs/<id>)
     depends_on: list[dict[str, str]] = field(default_factory=list)
     estimated_max_cost_usd: float = 0.0
     billing_group: str | None = None
@@ -716,6 +719,7 @@ class ProbeResult:
     allowed_hosts: list[str] = field(default_factory=list)
     scratch: bool = False
     keep_id: bool = True
+    inject_client: bool = True  # the wrapper mounts the csub package into every job
     agents: list[str] = field(default_factory=list)  # agent modes jobs may request
     sandbox: str = "podman"
     env_allow: list[str] = field(default_factory=list)
@@ -778,7 +782,8 @@ JOBSPEC_SCHEMA: dict[str, Any] = {
         "mem_mb": {
             "description": (
                 "Memory wanted in MB. Slots are max(cpus, ceil(mem_mb / memory_per_slot)); "
-                "memory per slot is 15 GB on CPU/L4 queues, 40 GB on A100/H100/H200/B300 queues."
+                "memory per slot is set per queue (mem_per_slot_mb in csub_probe; at Janelia, "
+                "for example, 15 GB on CPU/L4 queues and 40 GB on A100/H100/H200/B300 queues)."
             ),
             "type": "integer",
             "minimum": 0,
@@ -792,17 +797,19 @@ JOBSPEC_SCHEMA: dict[str, Any] = {
         },
         "gpu_mem_gb": {
             "description": (
-                "Minimum GPU memory per GPU in GB; only on mixed-model queues such as gpu_short."
+                "Minimum GPU memory per GPU in GB; only on queues that mix GPU models "
+                "(gmem_allowed in csub_probe; at Janelia, for example, gpu_short)."
             ),
             "type": "integer",
             "minimum": 1,
         },
         "walltime_min": {
             "description": (
-                "Hard runtime limit in minutes. Prefer <= 60: those jobs go to the 'short' queue, "
-                "schedule fastest and cost least. Default: 60 (CPU) / 120 (GPU), capped by the "
-                "queue. Jobs are killed at the limit; use CSUB_DEADLINE_EPOCH inside the job to "
-                "checkpoint."
+                "Hard runtime limit in minutes. Prefer a walltime that fits the broker's short "
+                "CPU queue (limits.cpu_short_queue in csub_probe; at Janelia, for example, "
+                "'short', <= 60): those jobs schedule fastest and cost least. Default: 60 (CPU) "
+                "/ 120 (GPU) unless the policy says otherwise, capped by the queue. Jobs are "
+                "killed at the limit; use CSUB_DEADLINE_EPOCH inside the job to checkpoint."
             ),
             "type": "integer",
             "minimum": 1,
@@ -810,8 +817,8 @@ JOBSPEC_SCHEMA: dict[str, Any] = {
         "queue": {
             "description": (
                 "LSF queue. Optional for CPU jobs (chosen from walltime); required for GPU jobs: "
-                "gpu_short (<= 1 h, any GPU), gpu_l4, gpu_a100, gpu_h100, gpu_h200, ... — "
-                "see csub_probe."
+                "a queue csub_probe marks gpu (at Janelia, for example, gpu_short for <= 1 h on "
+                "any GPU, gpu_l4, gpu_a100, gpu_h100, gpu_h200, ...)."
             ),
             "type": "string",
         },
@@ -819,8 +826,9 @@ JOBSPEC_SCHEMA: dict[str, Any] = {
             "description": (
                 "Container image; defaults to CSUB_IMAGE (inside a csub job: that job's "
                 "image), else the policy default. "
-                "Must be allowed by policy. Queues that run under bwrap (see csub_probe) "
-                "take no image; the response's `sandbox` says which backend ran."
+                "Must be allowed by policy. When the broker's sandbox is bwrap (csub_probe: "
+                "sandbox) jobs take no image: omit it or give the policy default; the "
+                "response's `sandbox` says which backend ran."
             ),
             "type": "string",
         },
@@ -958,8 +966,11 @@ KILL_ARGS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
-        "job_ids": {**_JOB_IDS, "description": "Job ids to kill."},
-        "all": {"type": "boolean", "description": "Kill every job of this session."},
+        "job_ids": {**_JOB_IDS, "description": "Job ids to kill (not together with all)."},
+        "all": {
+            "type": "boolean",
+            "description": "Kill every job of this session (not together with job_ids).",
+        },
     },
 }
 
@@ -991,7 +1002,10 @@ LOGS_ARGS_SCHEMA: dict[str, Any] = {
         "index": {
             "type": "integer",
             "minimum": 1,
-            "description": "For an array job: which element's output (required for arrays).",
+            "description": (
+                "For an array job the element, for a multi-node job the node whose output to "
+                "read (required for both)."
+            ),
         },
         "stream": {"type": "string", "enum": ["stdout", "stderr", "both"], "default": "both"},
         "tail_lines": {"type": "integer", "minimum": 0, "default": 200},

@@ -299,8 +299,8 @@ def check_image(image: str | None, policy: Policy, *, sandbox: str = "podman") -
         # image is accepted as a no-op so a client.toml `image` does not break jobs.
         if image is not None and image != policy.default_image:
             raise _policy(
-                f"image {image!r}: this queue runs jobs under bwrap on the node's own toolchain, "
-                "which takes no image; omit image (see csub probe)"
+                f"image {image!r}: this broker runs jobs under bwrap on the node's own toolchain, "
+                "which takes no image; omit image or give the policy default (see csub probe)"
             )
         return ""
     if image is None:

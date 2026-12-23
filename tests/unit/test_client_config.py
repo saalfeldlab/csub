@@ -16,7 +16,23 @@ from csub.transport import LocalTransport, SshTransport, UnixTransport
 def test_defaults(tmp_path):
     cfg = load_client_config({}, home=str(tmp_path))
     assert cfg == ClientConfig()
-    assert cfg.transport == "ssh" and cfg.ssh_host == "submit.int.janelia.org"
+    assert cfg.transport == "ssh" and cfg.ssh_host is None  # no site default
+
+
+def test_config_file_location(tmp_path):
+    explicit = tmp_path / "elsewhere.toml"
+    explicit.write_text('ssh_host = "explicit"\n')
+    xdg = tmp_path / "xdg"
+    (xdg / "csub").mkdir(parents=True)
+    (xdg / "csub" / "client.toml").write_text('ssh_host = "xdg"\n')
+    (tmp_path / ".config" / "csub").mkdir(parents=True)
+    (tmp_path / ".config" / "csub" / "client.toml").write_text('ssh_host = "home"\n')
+    home = str(tmp_path)
+    # CSUB_CONFIG wins over XDG_CONFIG_HOME, which wins over ~/.config; empty values are unset
+    cfg = load_client_config({"CSUB_CONFIG": str(explicit), "XDG_CONFIG_HOME": str(xdg)}, home=home)
+    assert cfg.ssh_host == "explicit" and cfg.source == str(explicit)
+    assert load_client_config({"XDG_CONFIG_HOME": str(xdg)}, home=home).ssh_host == "xdg"
+    assert load_client_config({"CSUB_CONFIG": ""}, home=home).ssh_host == "home"
 
 
 def test_env_overrides_file(tmp_path):
@@ -93,13 +109,20 @@ def test_make_transport():
     assert isinstance(make_transport(ClientConfig(transport="unix", socket="/s")), UnixTransport)
     with pytest.raises(ConfigError, match="CSUB_SOCKET"):
         make_transport(ClientConfig(transport="unix"))
+    with pytest.raises(ConfigError, match="CSUB_SSH_HOST"):
+        make_transport(ClientConfig(transport="ssh"))
     t = make_transport(
-        ClientConfig(transport="ssh", ssh_user="u", ssh_opts=("StrictHostKeyChecking=no",))
+        ClientConfig(
+            transport="ssh",
+            ssh_host="submit.example.org",
+            ssh_user="u",
+            ssh_opts=("StrictHostKeyChecking=no",),
+        )
     )
     assert isinstance(t, SshTransport)
     argv = t.argv
     assert argv[:4] == ["ssh", "-T", "-p", "22"] and argv[-2:] == [
-        "submit.int.janelia.org",
+        "submit.example.org",
         "csub-broker",
     ]
     assert "-l" in argv and argv[argv.index("-l") + 1] == "u"

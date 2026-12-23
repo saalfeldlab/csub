@@ -201,7 +201,8 @@ class Client:
         cwd: str | None = None,
         index: int | None = None,
     ) -> Logs:
-        """``index``: for an array job, the element whose output to read."""
+        """``index``: for an array job the element, for a multi-node job the node, whose output
+        to read (required for both)."""
         job_id = str(job_id)
         if cwd is None:
             cwd = self.status([job_id])[0].cwd

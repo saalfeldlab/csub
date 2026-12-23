@@ -62,8 +62,8 @@ def _wait(client: Client, args: dict[str, Any]) -> dict[str, Any]:
 
 def _kill(client: Client, args: dict[str, Any]) -> dict[str, Any]:
     ids = args.get("job_ids")
-    if not ids and not args.get("all"):
-        raise CsubError("invalid_request", "give job_ids or all=true")
+    if bool(ids) == bool(args.get("all")):
+        raise CsubError("invalid_request", "give job_ids or all=true (not both)")
     return client.kill(ids or None).to_dict()
 
 
@@ -97,8 +97,9 @@ TOOLS: dict[str, ToolDef] = {
             "paths as here). Size it in cpus, mem_mb and walltime_min - never in slots or bsub "
             "flags; the broker converts memory into slot-sized chunks and picks the queue. Prefer "
             "walltime_min <= 60: those jobs schedule fastest and cost least; failed jobs are still "
-            "billed. GPU jobs must set gpus >= 1 and a GPU queue from csub_probe (gpu_short for "
-            "<= 1 h). There is no network unless allow_hosts lists hosts from probe.allowed_hosts. "
+            "billed. GPU jobs must set gpus >= 1 and a queue csub_probe marks gpu (at Janelia, "
+            "for example, gpu_short for <= 1 h). There is no network unless allow_hosts lists "
+            "hosts from probe.allowed_hosts. "
             "Returns the job_id and the resolved request including estimated_max_cost_usd. "
             "Output appears in <cwd>/.csub/jobs/<job_id>/{stdout,stderr}. From inside a job you "
             "can submit further jobs within this job's mounts, hosts and image; depends_on with "

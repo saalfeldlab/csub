@@ -20,7 +20,7 @@ Humans use the same tool. csub is meant to be the only way sandboxed code reache
 agent sandbox                    LSF host, outside the sandbox        compute node
 ───────────────────              ─────────────────────────────        ─────────────────────────────────
 csub CLI / MCP / Python ─unix──▶ csub-broker ──bsub──▶ LSF ──────────▶ wrapper.sh
-                                 (reads policy)                        ├─ csub-broker --serve job.sock
+                                 (reads policy)                        ├─ csub-broker --serve csub.sock
                                                                        └─ podman-run.sh … -- command
                                                                             └─ csub … ─unix─▶ broker ─▶ bsub
 ```
@@ -46,7 +46,9 @@ csub CLI / MCP / Python ─unix──▶ csub-broker ──bsub──▶ LSF ─
 - Mounts keep their host paths inside the container. Each mount must be a real (non-symlink)
   directory under an allowed root. The user's home directory is never mounted.
 - Jobs have no network unless the request lists hosts that the policy allows. Allowed hosts are
-  reached through an HTTP(S) allowlist proxy.
+  reached through an HTTP(S) allowlist proxy. The hosts the policy lists for an agent mode
+  (`[agents]`) are added to a job that requests that mode whether or not `allowed_hosts` names
+  them; enabling a mode is the decision to allow them.
 - The broker and the wrapper never write to paths the agent can write to. Broker state lives
   in `~/.csub`, which is never mounted. Job output is written from inside the sandbox.
 - LSF spools the job script at submit time, so it cannot be changed afterwards. LSF honours a
@@ -71,7 +73,7 @@ csub probe                                         # queues, limits, images, all
 
 csub submit --cpus 4 --mem 32G --walltime 30 -- python train.py --epochs 3
 csub submit --gpus 1 -q gpu --walltime 120 --name finetune -- python finetune.py
-csub submit --allow pypi.org --scratch --walltime 20 -- sh -c 'pip install --user x && python run.py'
+csub submit --allow pypi.org --allow files.pythonhosted.org --scratch --walltime 20 -- sh -c 'pip install --user x && python run.py'
 csub submit --wait -- python check.py              # submit, wait, print output
 
 csub status                                        # all jobs of this session, with what each used
@@ -106,7 +108,15 @@ once LSF no longer lists a job they are empty. An array job reports the reason o
 waiting element, the longest wait and the earliest start, and no time left.
 
 Exit codes: 0 ok, 1 job failed, 2 invalid request, 3 policy violation, 4 transport error,
-5 LSF error, 6 not found, 7 broker misconfigured, 124 timeout.
+5 LSF error, 6 not found, 7 broker misconfigured, 8 broker internal error, 124 timeout, 130
+interrupted. `csub wait` and `csub submit --wait` on a single job exit with that job's own
+code when it is 1 to 125, so a job that exits 3 looks like a policy violation; a script that
+must tell them apart reads `--json`.
+
+A job's own exit code can also be one the wrapper set: 91 to 98 mark a failure before the
+command ran (no broker socket or request, no scratch, no job directory, `cd` failed), 130,
+141 and 143 mean the job was ended by SIGINT, SIGUSR2 (the walltime warning) or SIGTERM
+(`csub kill`, the walltime kill).
 
 ### Python
 
@@ -154,23 +164,24 @@ Policy rejections come back as tool errors, so the agent can fix its request.
 | field          | meaning                                                            |
 | -------------- | ------------------------------------------------------------------ |
 | `command`      | argv list, or a script body with `shell: true`                     |
+| `shell`        | `true`: `command` is a script body run by `/bin/sh` (default `false`) |
 | `cwd`          | working directory; must be in a read-write mount                   |
-| `name`         | job name                                                           |
+| `name`         | job name; other characters than `[A-Za-z0-9_.-]` become `_`, long names are cut; refused if it contains your user name or a component the policy forbids (`spark`, `janelia`, `master`, `int` by default) |
 | `cpus`         | cores (default 1)                                                  |
 | `mem_mb`       | memory in MB                                                       |
 | `gpus`         | number of GPUs; needs a GPU queue                                  |
 | `gpu_mem_gb`   | minimum GPU memory, on queues that mix GPU models                  |
 | `walltime_min` | hard runtime limit in minutes                                      |
 | `queue`        | optional for CPU jobs, required for GPU jobs                       |
-| `image`        | container image; must be allowed by the policy; ignored when the policy uses bwrap |
-| `env`          | environment variables; names must be allowed by the policy         |
+| `image`        | container image; must be allowed by the policy. Under bwrap there is no image: leave it out or give the policy's default, anything else is refused |
+| `env`          | environment variables; names must be allowed by the policy. `HOME`, `PATH`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL`, `CUDA_VISIBLE_DEVICES` and names starting `LSB_`, `LSF_`, `CSUB_` are always refused |
 | `allow_hosts`  | hosts the job may reach over HTTP(S); default none. A name is that host only; `*.example.org` is every host under it |
 | `scratch`      | private node-local scratch directory as `TMPDIR`                   |
 | `agent`        | run an agent harness in the job, e.g. `claude`; see `[agents]` in the policy |
 | `depends_on`   | job ids, or `{job_id, when}` with `when` = `done`, `ended`, `exit` |
 | `mounts`       | `{path, mode}`; filled in by the client from `CSUB_MOUNTS`         |
 | `session`      | job group; filled in by the client                                 |
-| `lsf_extra`    | extra `bsub` flags, one per entry (`-flag` or `-flag value`); only flags the policy lists |
+| `lsf_extra`    | extra `bsub` flags, one per entry (`-flag` or `-flag value`); only flags the policy lists. A listed `-P` is still refused when the policy sets `project`, and `-R` with `nodes` |
 | `array`        | an array job of this many elements, numbered 1 to `array`; see [Array jobs](#array-jobs) |
 | `array_concurrent` | with `array`: at most this many elements running at once       |
 | `nodes`        | a multi-node job on this many whole nodes; see [Multi-node jobs](#multi-node-jobs) |
@@ -193,8 +204,9 @@ csub kill 123456                 # every element
 ```
 
 - **One job id.** Status reports the array as a whole, with a count per state and the indices
-  that failed (the first 100): `RUN` while anything runs, then `EXIT` if any element failed,
-  else `DONE`. The exit code is the highest of its elements. Kill and `depends_on` take the
+  that failed (the first 100): `RUN` while anything runs, `PEND` or `SUSP` while anything
+  waits, then `EXIT` if any element failed, `UNKNOWN` if an element left no record, else
+  `DONE`. The exit code is the highest of its elements. Kill and `depends_on` take the
   array's id; a single element cannot be killed or depended on. A dependency on an array
   follows that state: `done` waits for every element to succeed, `exit` for the array to end
   with at least one failed element, `ended` for every element to end.
@@ -242,7 +254,8 @@ csub logs 123456 --index 2       # one node's output
   node's GPUs.
 - **Whole nodes, sized by the queue.** A queue takes multi-node jobs when the policy gives it
   `node_slots`, and then it takes nothing else. The job gets every slot and GPU of each node,
-  so `cpus`, `mem_mb` and `gpus` are not given. `csub probe` lists such queues.
+  so `cpus`, `mem_mb` and `gpus` are not given. `csub probe` marks such queues in its `NODE`
+  column (`node_slots` and `node_gpus` with `--json`).
 - **Network.** A worker is on the node's own network, so the job's nodes reach each other at
   full speed. Nothing limits where a worker connects: the host allowlist of ordinary jobs
   does not apply to it. It holds no keys or tokens and has no broker. `node_ib = true` on a
@@ -265,8 +278,9 @@ csub logs 123456 --index 2       # one node's output
 ## Inside a job
 
 Output goes to `<cwd>/.csub/jobs/<job_id>/stdout` and `stderr`. `HOME` is
-`<cwd>/.csub/home`. `csub` and `import csub` work in any image that has `python3`, because the
-wrapper mounts the installed client into the container.
+`<cwd>/.csub/home`. With `inject_client = true` in the policy (the default) the wrapper mounts
+the installed client into the sandbox, so `csub` and `import csub` work in any image that has
+`python3`. The workers of a multi-node job have no broker and get no client.
 
 | variable              | value                                          |
 | --------------------- | ---------------------------------------------- |
@@ -278,55 +292,77 @@ wrapper mounts the installed client into the container.
 | `CSUB_HEAD_ADDR`      | in a multi-node job: the address of node 1     |
 | `CSUB_HEAD_PORT`      | in a multi-node job: a port on node 1 the other nodes can reach |
 | `CSUB_WALLTIME_MIN`   | the job's walltime                             |
-| `CSUB_DEADLINE_EPOCH` | when the job will be killed (Unix time)        |
+| `CSUB_DEADLINE_EPOCH` | when the job will be killed (Unix time), at the latest: it counts from the sandbox start, LSF from dispatch |
 | `CSUB_MOUNTS`         | this job's mounts (the default for child jobs) |
 | `CSUB_SESSION`        | session; child jobs join it                    |
-| `CSUB_IMAGE`          | this job's image (the default for child jobs)  |
+| `CSUB_IMAGE`          | this job's image (the default for child jobs); empty under bwrap |
+| `CSUB_TRANSPORT`      | `unix`; not set in a multi-node worker         |
+| `CSUB_SOCKET`         | the per-job broker socket; not set in a multi-node worker |
+| `HOME`                | `<cwd>/.csub/home`                             |
+| `USER`, `LOGNAME`     | your user name                                 |
+| `TMPDIR`              | the scratch directory, with `scratch`          |
+| `CUDA_VISIBLE_DEVICES` | the job's GPUs, in a GPU job                  |
+| `LSB_JOBID`, `LSB_JOBINDEX`, `LSB_DJOB_NUMPROC` | LSF's job id; in an array job the element's index; the slot count where LSF sets it |
+| `PATH`, `PYTHONPATH`  | prefixed with the mounted csub client, with `inject_client` |
 
 Child jobs cannot exceed their parent: mounts must lie inside the parent's (no read-only to
 read-write), hosts must be among the parent's, and the image and session are the parent's. Status
 and kill from inside a job see only the parent's session.
-| `CSUB_TRANSPORT`      | `unix`                                         |
-| `CSUB_SOCKET`         | the per-job broker socket                      |
 
 ## Policy
 
 The broker reads `~/.config/csub/broker.toml` on the submit host. Unknown keys are errors.
 
+Keys marked "default" may be left out. Everything else shown is required unless the comment says
+otherwise.
+
 ```toml
 [broker]
-default_image  = "ghcr.io/example/agent:latest"
-allowed_images = ["ghcr.io/example/*:*"]
+default_image  = "ghcr.io/example/agent:latest"   # always accepted, whether or not allowed_images matches it
+allowed_images = ["ghcr.io/example/*:*"]  # default []: only the default image; "*" does not cross "/"
 allowed_roots  = ["/data/lab"]            # mounts must be below these; $HOME is always refused
-sandbox        = "podman"                 # or "bwrap" (no image, no rootless podman; GPU jobs need sandbox-run.sh --gpu)
-readonly_roots = ["/data/lab/raw"]        # forced read-only
-allowed_hosts  = ["pypi.org", "files.pythonhosted.org"]  # globs allowed; "*" also crosses dots.
+denied_roots   = ["/data/lab/private"]    # default []: ... and never below these
+readonly_roots = ["/data/lab/raw"]        # default []: forced read-only
+sandbox        = "podman"                 # default; or "bwrap" (no image, no rootless podman; GPU jobs need sandbox-run.sh --gpu)
+sandbox_scripts_dir = "~/.local/share/csub/agentic-sandbox/scripts"  # default; holds podman-run.sh and sandbox-run.sh
+state_dir      = "~/.csub"                # default; the broker's records, never mounted
+scratch        = true                     # default; jobs may ask for node-local scratch ...
+scratch_root   = "/scratch"               # default; ... created as <scratch_root>/<user>/csub/<job id>[.<index>]
+keep_id        = true                     # default; podman-run.sh --keep-id (container user = you)
+inject_client  = true                     # default; mount the csub package into every job so `csub` works inside
+allowed_hosts  = ["pypi.org", "files.pythonhosted.org"]  # default []; globs allowed; "*" also crosses dots.
                                           # A plain name admits only that host; a job gets
                                           # subdomains only by asking for "*.example.org".
-env_allow      = ["OMP_NUM_THREADS"]
-lsf_extra_allow = []                      # bsub flags jobs may add, e.g. ["-R", "-sp"] or
+env_allow      = ["OMP_NUM_THREADS"]      # default []; globs. HOME PATH TMPDIR USER LOGNAME SHELL
+                                          # CUDA_VISIBLE_DEVICES and LSB_* LSF_* CSUB_* are always refused
+lsf_extra_allow = []                      # default; bsub flags jobs may add, e.g. ["-R", "-sp"] or
                                           # ["-R select\\[\\w+\\]"] (flag, then a regex for its value)
+forbidden_name_tokens = ["spark", "janelia", "master", "int"]  # default; refused as a component of a job name
+max_name_len   = 64                       # default; longer names are cut (minimum 8)
 
 # Agents starting agents: a job may request `agent = "<mode>"`; the launcher then binds that
 # harness's CLI, a throwaway copy of the submitter's settings and the credentials file, and the
-# listed hosts are added to the job's allow_hosts. Modes: claude, opencode. Omit to refuse.
+# listed hosts are added to the job's allow_hosts, whether or not allowed_hosts names them.
+# Modes: claude, opencode. Omit the table to refuse.
 # Only the bwrap launcher binds the CLI from $HOME; under podman the image must ship it.
 [agents]
 claude = ["api.anthropic.com", "claude.ai", "platform.claude.com"]
 
 [limits]
-max_slots = 64
-max_gpus = 4
-max_walltime_min = 2880
-max_estimated_cost_usd = 50               # per job; 0 = no cap
-max_pending_per_session = 100             # pending jobs per session before submit is refused; 0 = no cap
-max_array_size = 20000                    # elements per array job; 0 = no array jobs
-max_nodes = 4                             # nodes per multi-node job; 0 = no multi-node jobs
-slot_price_usd_per_hour = 0.05
-cpu_short_queue = "short"                 # used when walltime fits its maximum
-cpu_default_queue = "long"
+max_slots = 64                            # default 128; single-node jobs
+max_gpus = 4                              # default 8
+max_walltime_min = 2880                   # default 20160 (14 days)
+max_estimated_cost_usd = 50               # default 200; per request (an array's elements add up); 0 = no cap
+max_pending_per_session = 100             # default; pending jobs per session before submit is refused; 0 = no cap
+max_array_size = 20000                    # default; elements per array job; 0 = no array jobs
+max_nodes = 4                             # default; nodes per multi-node job; 0 = no multi-node jobs
+default_cpu_walltime_min = 60             # default; walltime of a CPU job that gives none, capped by the queue
+default_gpu_walltime_min = 120            # default; the same for GPU jobs
+slot_price_usd_per_hour = 0.05            # default
+cpu_short_queue = "short"                 # default; used when the walltime fits its maximum
+cpu_default_queue = "long"                # default "local"; both must be CPU queues defined below
 
-[queues.short]
+[queues.short]                            # at least one queue; mem_per_slot_mb and max_walltime_min are required
 mem_per_slot_mb = 8192
 max_walltime_min = 60
 
@@ -337,39 +373,53 @@ max_walltime_min = 2880
 [queues.gpu]
 mem_per_slot_mb = 16384
 max_walltime_min = 1440
-gpu = true
-slots_per_gpu = 8                         # more slots than this per GPU are refused
-gpu_price_usd_per_hour = 0.5
+gpu = true                                # default false
+slots_per_gpu = 8                         # required on a GPU queue; more slots than this per GPU are refused
+gpu_price_usd_per_hour = 0.5              # default 0
+gmem_allowed = true                       # default false; jobs may ask for gpu_mem_gb (a queue that mixes GPU models)
+max_gpus = 2                              # optional; per job on this queue, within limits.max_gpus
 
-[queues.gpu_parallel]                     # multi-node jobs only: whole nodes
+[queues.gpu_parallel]                     # multi-node jobs only: whole nodes. A queue named *_parallel must have node_slots
 mem_per_slot_mb = 16384
 max_walltime_min = 1440
 gpu = true
 slots_per_gpu = 8
 gpu_price_usd_per_hour = 0.5
 node_slots = 64                           # the slots of one node of this queue
-node_gpus = 8                             # the GPUs of one node
-node_ib = true                            # also bind the InfiniBand devices
+node_gpus = 8                             # the GPUs of one node; required with node_slots on a GPU queue
+node_ib = true                            # default false; also bind the InfiniBand devices
 
 [lsf]
-profile = "/etc/profile.d/lsf.sh"         # sourced before bsub/bjobs/bkill
-norc = false                              # true: run LSF commands with bash --norc (skip ~/.bashrc)
-project = "mylab"                         # bsub -P: the lab or project jobs are billed to
-umask = "022"                             # the job's umask (default 022; "002" for group-writable output)
+profile = "/etc/profile.d/profile.lsf.sh" # default; sourced before bsub/bjobs/bkill; must be readable; "" to skip
+bsub = "bsub"                             # default; likewise bjobs = "bjobs", bkill = "bkill"
+timeout_s = 120                           # default; per LSF command
+norc = false                              # default; true: run LSF commands with bash --noprofile --norc
+project = "mylab"                         # default ""; bsub -P: the lab or project jobs are billed to
+umask = "022"                             # default; the job's umask ("002" for group-writable output)
 ```
 
+Unknown keys, and a policy that grants a `bsub` flag the broker owns or that runs code outside
+the sandbox, make the broker refuse every request with `broker_misconfigured`. `state_dir`,
+`sandbox_scripts_dir`, `scratch_root` and the policy file itself must lie under your home
+directory or outside every allowed root, so that no job can mount them.
+
 Slots are computed as `max(cpus, ceil(mem_mb / mem_per_slot_mb))`. Every job gets a walltime;
-the default is 60 minutes for CPU jobs and 120 for GPU jobs, capped by the queue.
+the default is `default_cpu_walltime_min` or `default_gpu_walltime_min`, capped by the queue. A
+walltime above the queue's or the policy's maximum is refused, not shortened.
 
 ## Client configuration
 
-Environment variables, or the same keys in `~/.config/csub/client.toml`.
+Environment variables, or the same settings in `~/.config/csub/client.toml` under the key
+without the `CSUB_` prefix, in lower case (`ssh_host = "..."`, `wait_max_poll_s = 10`). The
+file is `$CSUB_CONFIG` if set, else `$XDG_CONFIG_HOME/csub/client.toml`, else
+`~/.config/csub/client.toml`.
 
 | variable          | meaning                                                                               |
 | ----------------- | ------------------------------------------------------------------------------------- |
+| `CSUB_CONFIG`     | path of the configuration file (environment only, not a key in the file)              |
 | `CSUB_TRANSPORT`  | `ssh` (default), `local` or `unix`                                                    |
 | `CSUB_SOCKET`     | broker or relay socket for the `unix` transport                                       |
-| `CSUB_SSH_HOST`   | submit host                                                                           |
+| `CSUB_SSH_HOST`   | submit host; required for `ssh`, there is no default                                  |
 | `CSUB_SSH_USER`   | user on the submit host                                                               |
 | `CSUB_SSH_KEY`    | private key (default `~/.ssh/csub_rsa4096`)                                           |
 | `CSUB_SSH_PORT`   | port (default 22)                                                                     |
@@ -378,6 +428,7 @@ Environment variables, or the same keys in `~/.config/csub/client.toml`.
 | `CSUB_SESSION`    | session name (default: derived from the mounts)                                       |
 | `CSUB_IMAGE`      | default image for jobs                                                                |
 | `CSUB_BROKER_CMD` | broker command for `local`; for `ssh`, the remote command if the key has no forced command |
+| `CSUB_WAIT_MAX_POLL_S` | longest pause between two status polls while waiting (default 30)                 |
 
 ## Requirements
 

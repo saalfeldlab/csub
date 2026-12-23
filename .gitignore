@@ -166,3 +166,4 @@ pixi.lock
 .devcontainer/
 .mcp.json
 CLAUDE.md
+.config/

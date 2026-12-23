@@ -102,7 +102,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--mem", help="memory, e.g. 500M or 100G (default MB)")
     s.add_argument("--gpus", type=int, default=0)
     s.add_argument("--gpu-mem-gb", type=int)
-    s.add_argument("--walltime", help="minutes or HH:MM; prefer <= 60 (the short queue)")
+    s.add_argument(
+        "--walltime", help="minutes or HH:MM; prefer one that fits the broker's short CPU queue"
+    )
     s.add_argument("-q", "--queue")
     s.add_argument("--image")
     s.add_argument(
@@ -368,23 +370,32 @@ def wait_exit_code(result: WaitResult) -> int:
 def format_probe(p, out: TextIO) -> None:
     out.write(f"broker {p.broker_version} for {p.user}\n\n")
     w = max([14] + [len(name) + 2 for name in p.queues])  # the longest queue name sets the column
+    # NODE: slots x GPUs of one node on a queue that takes only multi-node jobs. Last column,
+    # so the offsets of the others stay put.
     out.write(
-        f"{'QUEUE':<{w}}{'GPU':<5}{'MEM/SLOT':>9}{'SLOTS/GPU':>10}{'MAX WALL':>10}{'$/GPU·h':>9}\n"
+        f"{'QUEUE':<{w}}{'GPU':<5}{'MEM/SLOT':>9}{'SLOTS/GPU':>10}{'MAX WALL':>10}{'$/GPU·h':>9}"
+        f"{'NODE':>9}\n"
     )
     for name, q in p.queues.items():
+        node = f"{q['node_slots']}x{q.get('node_gpus') or 0}" if q.get("node_slots") else "-"
         out.write(
             f"{name:<{w}}{'yes' if q.get('gpu') else '-':<5}"
             f"{q.get('mem_per_slot_mb', 0) // 1024:>7} GB"
             f"{q.get('slots_per_gpu') or '-':>10}{q.get('max_walltime_min', 0) // 60:>8} h"
-            f"{q.get('gpu_price_usd_per_hour') or 0:>9.2f}\n"
+            f"{q.get('gpu_price_usd_per_hour') or 0:>9.2f}{node:>9}\n"
         )
     lim = p.limits
     out.write(
         f"\nlimits: {lim.get('max_slots')} slots, {lim.get('max_gpus')} GPUs, "
         f"{lim.get('max_walltime_min', 0) // 1440} days, "
         f"cost cap ${lim.get('max_estimated_cost_usd', 0):.2f}; "
-        f"slot price ${lim.get('slot_price_usd_per_hour', 0):.2f}/h\n"
+        f"slot price ${lim.get('slot_price_usd_per_hour', 0):.2f}/h"
     )
+    # Only brokers that know arrays and multi-node jobs report these; 0 means the feature is off.
+    for key, what in (("max_array_size", "array elements"), ("max_nodes", "nodes per job")):
+        if key in lim:
+            out.write(f"; {what} <= {lim[key] or 'off'}")
+    out.write("\n")
     out.write(f"default image: {p.default_image}\n")
     out.write("allowed images: " + (", ".join(p.allowed_images) or "(default only)") + "\n")
     out.write("allowed roots: " + ", ".join(p.allowed_roots) + "\n")
