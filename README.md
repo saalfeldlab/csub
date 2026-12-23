@@ -114,9 +114,10 @@ code when it is 1 to 125, so a job that exits 3 looks like a policy violation; a
 must tell them apart reads `--json`.
 
 A job's own exit code can also be one the wrapper set: 91 to 98 mark a failure before the
-command ran (no broker socket or request, no scratch, no job directory, `cd` failed), 130,
-141 and 143 mean the job was ended by SIGINT, SIGUSR2 (the walltime warning) or SIGTERM
-(`csub kill`, the walltime kill).
+command ran (no broker socket or request, no scratch, no job directory, `cd` failed); 130,
+141 and 143 mean the job was ended by a signal, SIGINT, SIGUSR2 or SIGTERM. `csub kill` ends
+a job with 130 (LSF sends SIGINT first) and walltime expiry with 141 (SIGUSR2 is the warning);
+`REASON` says which (`TERM_OWNER`, `TERM_RUNLIMIT`).
 
 ### Python
 
