@@ -143,7 +143,7 @@ class Client:
                 raise ConfigError(
                     "no mounts: CSUB_MOUNTS must list the sandbox's bind mounts, or without a "
                     "sandbox the directories jobs may use "
-                    '(e.g. "/groups/lab/project:rw,/nrs/lab/data:ro")'
+                    '(e.g. "/data/lab/project:rw,/data/ref:ro")'
                 )
             changes["mounts"] = self.config.mounts
         if spec.session is None:

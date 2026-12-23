@@ -1,16 +1,16 @@
-# csub broker policy for Janelia's LSF cluster.
+# csub broker policy, as deployed on Janelia's LSF cluster. This is the reference policy the
+# README and INSTALL.md link to; every key is explained in the README, section "Policy".
 #
-# Install as ~/.config/csub/broker.toml on the submit host and edit the [broker] section
-# for your lab: image, allowed roots, hosts. The [limits] and [queues.*] tables encode the
-# cluster's slot/memory model, queue runtimes and prices (see CLAUDE.md, "Janelia LSF
-# facts"); they are also what the test-suite validates against.
+# Install as ~/.config/csub/broker.toml on the submit host and edit every CHANGEME. The
+# [limits] and [queues.*] tables describe this cluster's queues, memory per slot, runtime
+# limits and prices; on another cluster, replace them with yours.
 
 [broker]
-# "podman" (podman-run.sh) or "bwrap" (sandbox-run.sh: no image pull, no subuid range; GPU jobs
-# pass --gpu, which needs an agentic-sandbox with `sandbox-run.sh --gpu`).
+# "podman" (podman-run.sh) or "bwrap" (sandbox-run.sh: no image, no rootless podman; GPU jobs
+# need an agentic-sandbox whose sandbox-run.sh has --gpu).
 sandbox = "podman"
-state_dir = "~/.csub"
-sandbox_scripts_dir = "~/.local/share/csub/agentic-sandbox/scripts"
+state_dir = "~/.csub"                                                 # default
+sandbox_scripts_dir = "~/.local/share/csub/agentic-sandbox/scripts"   # default
 default_image = "ghcr.io/janeliascientificcomputingsystems/agentic-sandbox-lite:latest"
 allowed_images = [
   "ghcr.io/janeliascientificcomputingsystems/agentic-sandbox-*:*",
@@ -18,17 +18,17 @@ allowed_images = [
 allowed_roots = ["/groups/CHANGEME", "/nrs/CHANGEME"]
 denied_roots = []
 readonly_roots = []
-# Hostnames or fnmatch globs; "*" also crosses dots ("*.janelia.org" admits a.b.janelia.org).
+# Hostnames or fnmatch globs; "*" also crosses dots ("*.example.org" admits a.b.example.org).
 allowed_hosts = [
   "pypi.org",
   "files.pythonhosted.org",
   "github.com",
   "api.anthropic.com",
 ]
-scratch = true
-scratch_root = "/scratch"
-keep_id = true
-inject_client = true
+scratch = true            # default
+scratch_root = "/scratch" # default
+keep_id = true            # default
+inject_client = true      # default
 env_allow = ["OMP_NUM_THREADS", "ANTHROPIC_*"]
 # bsub flags jobs may add, one per entry: "-flag" or "-flag <regex the value must match>",
 # e.g. ["-R", "-sp"] or ["-R select\\[\\w+\\]"]. Flags that run a command or read a file
@@ -37,9 +37,11 @@ env_allow = ["OMP_NUM_THREADS", "ANTHROPIC_*"]
 lsf_extra_allow = []
 forbidden_name_tokens = ["spark", "janelia", "master", "int"]
 
-# Agents starting agents: with this table a job may ask for `agent = "claude"`, and the launcher
-# binds the Claude Code CLI, a throwaway copy of your settings and your credentials file into
-# it. The hosts are what the CLI needs. Uncomment to enable.
+# Hosts each agent harness needs to reach. A job that requests `agent = "claude"` gets the
+# Claude Code CLI, a throwaway copy of your settings and your credentials file bound into its
+# sandbox, and these hosts added to its allow_hosts, whether or not allowed_hosts above lists
+# them. Modes: claude, opencode. Only the bwrap launcher binds the CLI from $HOME; under podman
+# the image must ship it. Uncomment to enable.
 # [agents]
 # claude = ["api.anthropic.com", "claude.ai", "platform.claude.com"]
 
@@ -129,9 +131,9 @@ gpu = true
 slots_per_gpu = 12
 gpu_price_usd_per_hour = 2.40
 
-# Multi-node jobs go to the parallel queues and take whole nodes (the cluster's esub requires
-# it). node_slots and node_gpus are one node of the queue. A worker is on the node's own
-# network; node_ib adds the InfiniBand devices, over which the training data then travels.
+# Multi-node jobs run on these queues and take whole nodes. node_slots and node_gpus describe
+# one node of the queue. A worker is on the node's own network; node_ib adds the InfiniBand
+# devices, over which the training data then travels.
 [queues.gpu_l4_parallel]
 mem_per_slot_mb = 15360
 max_walltime_min = 20160
@@ -190,8 +192,8 @@ node_gpus = 8
 node_ib = true
 
 [lsf]
-profile = "/etc/profile.d/profile.lsf.sh"
-project = "CHANGEME"   # Janelia bills every job to a lab or project (bsub -P)
-bsub = "bsub"
+profile = "/etc/profile.d/profile.lsf.sh"   # default
+project = "CHANGEME"   # bsub -P: the lab or project every job is billed to; delete the line if your cluster has none
+bsub = "bsub"          # default; likewise bjobs and bkill
 bjobs = "bjobs"
 bkill = "bkill"
